@@ -6,7 +6,7 @@ import aiohttp
 import json
 import os
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pymongo import MongoClient
 from pathlib import Path
@@ -156,6 +156,21 @@ class CrosspostReference:
     channel_ids: list[str] = field(default_factory=list)
     source_threads: list[discord.Thread] = field(default_factory=list)
 
+
+def collect_post_tags(
+    threads: Iterable[discord.Thread],
+    existing_tags: Iterable[dict[str, str]] = (),
+) -> list[dict[str, str]]:
+    # The same tag name can have a different ID in each forum.
+    tags_by_name: dict[str, dict[str, str]] = {}
+    for tag in existing_tags:
+        tags_by_name.setdefault(tag["name"], tag)
+    for thread in threads:
+        for tag in thread.applied_tags:
+            tags_by_name.setdefault(tag.name, {"id": str(tag.id), "name": tag.name})
+    return list(tags_by_name.values())
+
+
 # Parse error views
 class ParserErrorItem(discord.ui.Container):
     def __init__(self, bot: commands.Bot, thread: discord.Thread, error: Exception, i: int):
@@ -267,7 +282,7 @@ class Parser(commands.Cog):
             "thread_id": str(thread.id),
             "slug": self.slugify(thread.name),
             "title": thread.name,
-            "tags": [{"id": str(tag.id), "name": tag.name} for tag in thread.applied_tags],
+            "tags": collect_post_tags([thread]),
             "post_data": post_data,
         }
         parsed_path = Path.cwd() / "parsed"
@@ -446,6 +461,7 @@ class Parser(commands.Cog):
                         channel_ids.append(channel_id)
 
                 data["channel_ids"] = channel_ids
+                data["tags"] = collect_post_tags(reference.source_threads, data.get("tags", []))
                 data.pop("channel_id", None)
                 with open(file_path, "w", encoding="utf-8") as file:
                     json.dump(data, file, indent=4)
