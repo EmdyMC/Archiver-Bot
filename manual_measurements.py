@@ -1,5 +1,3 @@
-"""Read and merge measurements transcribed from archive figures."""
-
 import json
 import re
 from collections.abc import Callable
@@ -96,8 +94,8 @@ def _validate_entry(entry: object) -> None:
         raise ManualMeasurementsError("Expected an object with figures, rates, and/or lag_info")
 
     figures = entry.get("figures")
-    if not isinstance(figures, list) or not figures:
-        raise ManualMeasurementsError("Expected a nonempty figures list")
+    if not isinstance(figures, list):
+        raise ManualMeasurementsError("Expected a figures list")
     figure_numbers = set()
     for figure in figures:
         if not isinstance(figure, dict) or figure.keys() != {"figure_number", "url"}:

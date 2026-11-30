@@ -9508,5 +9508,386 @@
         }
       ]
     }
+  },
+  "1446259600944005200": {
+    "figures": [],
+    "rates": {
+      "drops": [
+        {
+          "version": "",
+          "items": {
+            "type": "exclusive",
+            "names": [
+              "Crimson Stem",
+              "Warped Stem"
+            ]
+          },
+          "conditions": "",
+          "amount": 138300,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Shroomlight"
+            ]
+          },
+          "conditions": "",
+          "amount": 9100,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Cobblestone"
+            ]
+          },
+          "conditions": "",
+          "amount": 26500,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "exclusive",
+            "names": [
+              "Nether Wart Block",
+              "Warped Wart Block"
+            ]
+          },
+          "conditions": "",
+          "amount": 6000,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Self-sustaining mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Nether wart block mode",
+          "amount": 660,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Self-sustaining mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Warped wart block mode",
+          "amount": 1500,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Self-sustaining mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Crimson bone meal mode",
+          "amount": 1400,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Self-sustaining mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Warped bone meal mode",
+          "amount": 2200,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Self-sustaining mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "exclusive",
+            "names": [
+              "Nether Wart Block",
+              "Warped Wart Block"
+            ]
+          },
+          "conditions": "",
+          "amount": 383500,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Crimson Stem"
+            ]
+          },
+          "conditions": "",
+          "amount": 7830,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Warped Stem"
+            ]
+          },
+          "conditions": "",
+          "amount": 7750,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Shroomlight"
+            ]
+          },
+          "conditions": "Crimson mode",
+          "amount": 543,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Shroomlight"
+            ]
+          },
+          "conditions": "Warped mode",
+          "amount": 532,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Bone meal mode",
+          "amount": 1800,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "exclusive",
+            "names": [
+              "Nether Wart Block",
+              "Warped Wart Block"
+            ]
+          },
+          "conditions": "Wart block mode",
+          "amount": 6000,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode",
+            "Non-composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "exclusive",
+            "names": [
+              "Nether Wart Block",
+              "Warped Wart Block"
+            ]
+          },
+          "conditions": "Wart block mode",
+          "amount": 22300,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode",
+            "Composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Nether Wart Block"
+            ]
+          },
+          "conditions": "Bone meal mode",
+          "amount": 7900,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode",
+            "Composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Warped Wart Block"
+            ]
+          },
+          "conditions": "Bone meal mode",
+          "amount": 7800,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode",
+            "Composting mode"
+          ]
+        }
+      ],
+      "consumption": [
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Crimson mode",
+          "amount": 46200,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "Warped mode",
+          "amount": 45400,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerful mode",
+            "Composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "",
+          "amount": 7900,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode",
+            "Non-composting mode"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Bone Meal"
+            ]
+          },
+          "conditions": "",
+          "amount": 10800,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Playerless mode",
+            "Composting mode"
+          ]
+        }
+      ],
+      "notes": []
+    }
   }
 }
