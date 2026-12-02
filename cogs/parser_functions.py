@@ -204,6 +204,20 @@ async def archive_error(interaction, error):
     await send(content[:1950] or type(error).__name__, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+async def require_post_editor(interaction):
+    if any(role.id in HIGHER_ROLES for role in getattr(interaction.user, "roles", ())):
+        return True
+    await archive_error(interaction, ArchiveError("Only archivers and moderators can edit this post."))
+    return False
+
+
+def parse_error_text(error):
+    if isinstance(error, (ValueError, discord.HTTPException)):
+        return str(error) or type(error).__name__
+    logger.error("Archive parsing failed", exc_info=error)
+    return "The archive sync encountered an error. Check the bot logs for details."
+
+
 @dataclass(frozen=True)
 class ParsedPost:
     data: dict | None
@@ -220,10 +234,8 @@ class ParserErrorItem(discord.ui.Container):
                 button = discord.ui.Button(label=f"Edit {index}")
 
                 async def edit(interaction, target=message):
-                    if not any(role.id in HIGHER_ROLES for role in interaction.user.roles):
-                        await archive_error(interaction, ArchiveError("Only archivers and moderators can edit this post."))
-                        return
-                    await interaction.response.send_modal(PostEditModal(target))
+                    if await require_post_editor(interaction):
+                        await interaction.response.send_modal(PostEditModal(target))
 
                 button.callback = edit
                 row.add_item(button)
@@ -240,6 +252,8 @@ class PostEditModal(discord.ui.Modal, title="Edit Post"):
         self.add_item(self.message_input)
 
     async def on_submit(self, interaction):
+        if not await require_post_editor(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             parser = interaction.client.get_cog("Parser")
@@ -1068,20 +1082,23 @@ class Parser(commands.Cog):
             return result
 
     async def report_parse_error(self, interaction, thread, error):
-        if interaction.is_expired():
-            logger.warning("Archive parse failed for thread %s: %s", thread.id if thread else None, error)
-            return
-        if not isinstance(error, ValueError) or thread is None:
-            await archive_error(interaction, error)
-            return
-        messages = []
+        if isinstance(error, ValueError) and thread is not None:
+            messages = []
+            try:
+                messages = parsed_text_for_edit(await self.history(thread), self.bot.user.id)
+            except (discord.HTTPException, TimeoutError):
+                pass
+            view = discord.ui.LayoutView(timeout=900)
+            view.add_item(ParserErrorItem(thread, error, messages))
+            message = {"view": view}
+        else:
+            message = {"embed": discord.Embed(title="Archive parse error", description=parse_error_text(error)[:3900])}
         try:
-            messages = parsed_text_for_edit(await self.history(thread), self.bot.user.id)
+            await interaction.channel.send(**message, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
-            pass
-        view = discord.ui.LayoutView(timeout=900)
-        view.add_item(ParserErrorItem(thread, error, messages))
-        await interaction.followup.send(view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            logger.exception("Could not post archive parse error for thread %s: %s", thread.id if thread else None, error)
+            return False
+        return True
 
     @app_commands.command(name="parse_post", description="Resync an archive post with the database")
     @app_commands.describe(thread="A live archive thread", post_id="An existing archive post ID", thread_id="A Discord thread ID, including deleted crossposts")
@@ -1092,8 +1109,8 @@ class Parser(commands.Cog):
         try:
             if sum(argument is not None for argument in (thread, post_id, thread_id)) != 1:
                 raise ArchiveError("Provide one thread, post ID, or Discord thread ID.")
-            if thread is not None and not archive_thread(thread):
-                raise ArchiveError("This thread is outside the main archive sync.")
+            if thread is not None and (not archive_thread(thread) or thread.guild.id != interaction.guild_id):
+                raise ArchiveError("This thread is outside this server's main archive.")
             if thread_id is not None and not re.fullmatch(r"[0-9]{15,21}", thread_id):
                 raise ArchiveError("Enter a Discord thread ID.")
             await self.ensure_database()
@@ -1118,14 +1135,26 @@ class Parser(commands.Cog):
                         raise ArchiveError("This thread is not in this server's archive.")
                     if entry.get("guild_id") is None and not interaction.guild.get_channel(int(entry.get("channel_id", 0))):
                         raise ArchiveError("The thread's archive forum could not be verified.")
+                elif thread.guild.id != interaction.guild_id or not archive_thread(thread):
+                    raise ArchiveError("This thread is outside this server's main archive.")
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        try:
             result = await self.reconcile_thread(thread_id, guild_id=interaction.guild_id)
         except Exception as error:
-            await self.report_parse_error(interaction, thread, error)
+            posted = await self.report_parse_error(interaction, thread, error)
+            if not interaction.is_expired():
+                if posted:
+                    await interaction.edit_original_response(content="Parsing failed. The error is posted in this channel.")
+                else:
+                    await archive_error(interaction, error)
             return
         await interaction.followup.send(f"Archive sync: {result}.", ephemeral=True)
 
-    async def reconcile_forums(self, interaction, forums, *, whole_archive=False):
+    async def reconcile_forums(self, interaction, forums, *, update_progress, whole_archive=False):
         counts = Counter()
+        checked = 0
         self.active_resyncs += 1
         try:
             await self.ensure_database()
@@ -1133,7 +1162,9 @@ class Parser(commands.Cog):
             known = await self.db(
                 "known_threads", str(interaction.guild_id), {str(forum.id) for forum in forums}, whole_archive=whole_archive,
             )
-            for forum in forums:
+            for index, forum in enumerate(forums, 1):
+                status = f"Parsing {forum.mention} (forum {index}/{len(forums)})."
+                await update_progress(f"{status} Checked {checked} threads.", force=index == 1)
                 try:
                     async for thread in self.iter_threads(forum):
                         known.discard(str(thread.id))
@@ -1145,11 +1176,18 @@ class Parser(commands.Cog):
                                 await self.report_parse_error(interaction, thread, error)
                         else:
                             counts[result] += 1
+                        checked += 1
+                        await update_progress(f"{status} Checked {checked} threads.")
                 except (discord.HTTPException, discord.InvalidData, TimeoutError) as error:
                     counts["failed"] += 1
                     await self.report_parse_error(interaction, None, error)
             # Missing from the listing is insufficient evidence of deletion.
-            for thread_id in sorted(known):
+            missing = len(known)
+            for index, thread_id in enumerate(sorted(known), 1):
+                await update_progress(
+                    f"Verifying thread {index}/{missing} missing from the forum listings. Checked {checked} threads.",
+                    force=index == 1,
+                )
                 try:
                     result = await self.reconcile_thread(thread_id, manual=manual, guild_id=interaction.guild_id)
                 except Exception as error:
@@ -1157,28 +1195,66 @@ class Parser(commands.Cog):
                     logger.warning("Could not verify archive thread %s: %s", thread_id, error)
                 else:
                     counts[result] += 1
+                checked += 1
         finally:
             self.active_resyncs -= 1
         return counts
 
     async def run_resync(self, interaction, forums, *, whole_archive=False):
-        await interaction.response.defer(ephemeral=True)
+        mentions = discord.AllowedMentions.none()
+        response = await interaction.response.send_message(
+            embed=discord.Embed(title="Parsing status", description="Beginning archive parsing…"),
+            ephemeral=False, allowed_mentions=mentions,
+        )
+        status_message = None
         try:
-            counts = await self.reconcile_forums(interaction, forums, whole_archive=whole_archive)
+            message_id = response.message_id or (await interaction.original_response()).id
+            channel = interaction.client.get_partial_messageable(interaction.channel_id)
+            # The channel message can still be edited after the interaction expires.
+            status_message = channel.get_partial_message(message_id)
+        except discord.HTTPException as error:
+            logger.warning("Could not look up the archive parsing status message: %s", error)
+
+        clock = asyncio.get_running_loop().time
+        last_update = clock()
+
+        async def update_progress(content, *, force=False):
+            nonlocal last_update
+            if status_message is None and interaction.is_expired():
+                return False
+            now = clock()
+            if not force and now - last_update < 5:
+                return True
+            last_update = now
+            embed = discord.Embed(title="Parsing status", description=content)
+            try:
+                if status_message is None:
+                    await interaction.edit_original_response(embed=embed, allowed_mentions=mentions)
+                else:
+                    await status_message.edit(embed=embed, allowed_mentions=mentions)
+            except discord.HTTPException as error:
+                logger.warning("Could not update archive sync progress: %s", error)
+                return False
+            return True
+
+        try:
+            counts = await self.reconcile_forums(
+                interaction, forums, update_progress=update_progress, whole_archive=whole_archive,
+            )
         except Exception as error:
-            await archive_error(interaction, error)
+            failure = f"Archive parsing stopped before completion.\n{parse_error_text(error)[:3900]}"
+            if not await update_progress(failure, force=True):
+                logger.error("Archive parsing stopped before completion", exc_info=error)
             return
         summary = ", ".join(f"{counts[key]} {key}" for key in ("created", "updated", "deleted", "unchanged", "failed", "skipped"))
         if counts["failed"] > 10:
             summary += ". Use /parse_post for individual errors"
         summary = f"Archive sync complete. {summary}."
-        if interaction.is_expired():
+        if not await update_progress(summary, force=True):
             await interaction.client.get_cog("Utility").log(
                 title="Archive sync finished",
                 message=f"{summary}\nRequested by {interaction.user.mention}",
             )
-        else:
-            await interaction.followup.send(summary, ephemeral=True)
 
     @app_commands.command(name="parse_channel", description="Resync an archive forum with the database")
     @app_commands.checks.has_any_role(*PARSE_ROLES)
