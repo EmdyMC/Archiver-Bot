@@ -99,11 +99,11 @@ def validate_tree(nodes: object, *, allow_empty=False):
 
 def validate_entries(entries):
     if not isinstance(entries, dict):
-        raise ManualSchematicsError("Expected an object keyed by Discord thread ID")
-    for thread_id, entry in entries.items():
+        raise ManualSchematicsError("Expected an object keyed by archive post ID")
+    for post_id, entry in entries.items():
         try:
-            if not re.fullmatch(r"[1-9][0-9]*", thread_id):
-                raise ManualSchematicsError("Invalid Discord thread ID")
+            if not re.fullmatch(r"[1-9][0-9]*", post_id):
+                raise ManualSchematicsError("Invalid archive post ID")
             if not isinstance(entry, dict) or entry.keys() != {"bundles"} or not isinstance(entry["bundles"], list) or not entry["bundles"]:
                 raise ManualSchematicsError("Expected a nonempty bundles list")
             sources, destinations = set(), set()
@@ -120,7 +120,7 @@ def validate_entries(entries):
                         raise ManualSchematicsError("Duplicate replacement attachment URL")
                     destinations.add(f["url"])
         except ValueError as error:
-            raise ManualSchematicsError(f"Thread {thread_id}: {error}") from error
+            raise ManualSchematicsError(f"Post #{post_id}: {error}") from error
     return entries
 
 
@@ -136,9 +136,9 @@ def load_manual_schematics(path=MANUAL_SCHEMATICS_PATH, *, missing_ok=False):
         raise ManualSchematicsError(f"{path}: {error}") from error
 
 
-def merge_manual_schematics(thread_id, post_data, entries):
+def merge_manual_schematics(post_id, post_data, entries):
     """Replace exactly one original schematic ZIP per bundle, preserving its position."""
-    if (entry := entries.get(thread_id)) is None:
+    if (entry := entries.get(str(post_id))) is None:
         return
     replacements = {attachment_url(b["source_url"]): b["tree"] for b in entry["bundles"]}
     seen = set()
@@ -183,5 +183,5 @@ def merge_manual_schematics(thread_id, post_data, entries):
         if any(n != 1 for n in counts.values()):
             raise ManualSchematicsError("Replacement attachment conflicts with another schematic")
     except ValueError as error:
-        raise ManualSchematicsError(f"Thread {thread_id}: {error}") from error
+        raise ManualSchematicsError(f"Post #{post_id}: {error}") from error
     post_data["files"]["schematics"] = trees

@@ -3,6 +3,7 @@ import re
 
 # Constants
 
+ARCHIVE_GUILD_ID = 1161803566265143306
 MODERATOR_ID = 1161821342514036776
 ARCHIVER_ID = 1162049503503863808
 HELPER_ID = 1378983578251300934
@@ -112,11 +113,14 @@ COMMANDS_LIST = '''
 **/edit_post_title**: Send a title edit request to archiver chat for another archiver to approve
 **/track**: Make a post in #submission-tracker for the submission post you are in
 **/tracker_list**: Resend the submission tracker list, clearing the older one
+**/move_post**: Move an archive post to another forum while keeping its post ID
+**/link_post**: Restore an existing post ID to a replacement thread
 **/rebuild_site**: Request a rebuild of the archive website
 **Edit** *(App command)*: Edit a message sent by the bot
 **Delete** *(App command)*: Send a delete request to archiver chat for another archiver to approve
 **Publish post** *(App command)*: Create a new thread in the archives with the selected message as the starter
 **Append post** *(App command)*: Append the selected message to an existing archive post
+**Crosslink** *(App command)*: Crosspost an original archive post to another forum
 ## Mod commands:
 **/send**: Send a message or embed through the bot to the current channel
 **/restart**: Restart and update the bot

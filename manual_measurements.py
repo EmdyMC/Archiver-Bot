@@ -153,14 +153,14 @@ def load_manual_measurements(
         with path.open(encoding="utf-8") as file:
             entries = json.load(file, object_pairs_hook=_unique_object)
         if not isinstance(entries, dict):
-            raise ManualMeasurementsError("Expected an object keyed by Discord thread ID")
-        for thread_id, entry in entries.items():
-            if not re.fullmatch(r"[1-9][0-9]*", thread_id):
-                raise ManualMeasurementsError(f"Invalid Discord thread ID {thread_id!r}")
+            raise ManualMeasurementsError("Expected an object keyed by archive post ID")
+        for post_id, entry in entries.items():
+            if not re.fullmatch(r"[1-9][0-9]*", post_id):
+                raise ManualMeasurementsError(f"Invalid archive post ID {post_id!r}")
             try:
                 _validate_entry(entry)
             except ValueError as error:
-                raise ManualMeasurementsError(f"Thread {thread_id}: {error}") from error
+                raise ManualMeasurementsError(f"Post #{post_id}: {error}") from error
     except FileNotFoundError as error:
         if missing_ok:
             return {}
@@ -271,9 +271,9 @@ def _merge_notes(existing: list[dict], incoming: list[dict]) -> list[dict]:
     return notes
 
 
-def merge_manual_measurements(thread_id: str, post_data: dict, entries: dict[str, dict]) -> None:
-    """Apply a thread's measurements after verifying their source figures."""
-    if (entry := entries.get(thread_id)) is None:
+def merge_manual_measurements(post_id: str, post_data: dict, entries: dict[str, dict]) -> None:
+    """Apply a post's measurements after verifying their source figures."""
+    if (entry := entries.get(str(post_id))) is None:
         return
 
     figures = {figure["figure_number"]: figure["url"] for figure in post_data["figures"]}
@@ -310,6 +310,6 @@ def merge_manual_measurements(thread_id: str, post_data: dict, entries: dict[str
             lag["notes"] = _merge_notes(lag["notes"], measurement.get("notes", []))
             patched["lag_info"] = lag
     except ValueError as error:
-        raise ManualMeasurementsError(f"Thread {thread_id}: {error}") from error
+        raise ManualMeasurementsError(f"Post #{post_id}: {error}") from error
 
     post_data.update(patched)

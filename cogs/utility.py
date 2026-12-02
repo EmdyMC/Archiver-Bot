@@ -7,36 +7,71 @@ from discord.ext import commands
 from discord import app_commands
 from constants import LOG_CHANNEL, MODERATOR_ID, OTHER_ARCHIVES1, OTHER_ARCHIVES2, BUILDING_SERVERS, HIGHER_ROLES, HELPER_ID, COMMANDS_LIST, DISCORD_CHAR_LIMIT, STAFF_ROLES, FILE_LINK_DUMP_THREAD, DEVELOPER_ID
 
-# Create tags selector
 class TagSelectView(discord.ui.View):
-    def __init__(self, tags: list[discord.ForumTag], thread: discord.Thread):
+    def __init__(self, tags, thread=None, *, initial=(), on_confirm=None, require_tag=False):
         super().__init__()
-        self.selected_tags = []
         self.thread = thread
         self.all_tags = tags
-        options = [discord.SelectOption(label=tag.name, emoji=tag.emoji, value=str(tag.id)) for tag in tags[:25]]
-        self.tag_select = discord.ui.Select(
-            placeholder="Choose the tags for the post. . .",
-            min_values=1,
-            max_values=min(5, len(options)),
-            options=options
-        )
-        self.tag_select.callback = self.select_callback
-        self.add_item(self.tag_select)
-    async def select_callback(self, interaction:discord.Interaction):
-        await interaction.response.defer()
-        self.tag_select.disabled = True
-        self.selected_tags = self.tag_select.values
-        tags_to_apply =  [tag for tag in self.all_tags if str(tag.id) in self.selected_tags]
-        log_message = []
-        utility_cog = interaction.client.get_cog("Utility")
-        for tag in tags_to_apply:
-            emoji = tag.emoji or ""
-            log_message.append(f"{emoji} {tag.name}".strip())
-        if log_message:
-            await utility_cog.log(title=f"Tags {",  ".join(log_message)} added", message=f"To post: **{self.thread.jump_url}**\nBy: {interaction.user.mention}")
-        await self.thread.edit(applied_tags=tags_to_apply)
-        await interaction.edit_original_response(content="Tags set!", view=None)
+        self.on_confirm = on_confirm
+        self.require_tag = require_tag
+        self.submitting = False
+        selected = {tag.id for tag in initial}
+        self.selected_tags = [tag for tag in tags[:25] if tag.id in selected][:5]
+        defaults = {tag.id for tag in self.selected_tags}
+        if tags:
+            self.tag_select = discord.ui.Select(
+                placeholder="Choose the post tags",
+                min_values=int(require_tag),
+                max_values=min(5, len(tags[:25])),
+                options=[
+                    discord.SelectOption(label=tag.name, emoji=tag.emoji, value=str(tag.id), default=tag.id in defaults)
+                    for tag in tags[:25]
+                ],
+            )
+            self.tag_select.callback = self.select_callback
+            self.add_item(self.tag_select)
+        if on_confirm:
+            confirm = discord.ui.Button(label="Confirm tags", style=discord.ButtonStyle.green)
+            confirm.callback = self.confirm_callback
+            self.add_item(confirm)
+
+    async def select_callback(self, interaction):
+        selected = set(self.tag_select.values)
+        self.selected_tags = [tag for tag in self.all_tags if str(tag.id) in selected]
+        if self.on_confirm:
+            for option in self.tag_select.options:
+                option.default = option.value in selected
+            await interaction.response.edit_message(view=self)
+        else:
+            await self.confirm_callback(interaction)
+
+    async def confirm_callback(self, interaction):
+        from cogs.parser_functions import ArchiveError, archive_error
+
+        if self.submitting:
+            await archive_error(interaction, ArchiveError("This tag selection is already being applied."))
+            return
+        self.submitting = True
+        await interaction.response.defer(ephemeral=True)
+        try:
+            if self.require_tag and not self.selected_tags:
+                raise ArchiveError("This forum requires at least one tag.")
+            if self.on_confirm:
+                await self.on_confirm(interaction, self.selected_tags)
+            else:
+                parser = interaction.client.get_cog("Parser")
+                await parser.change_metadata(self.thread, applied_tags=self.selected_tags)
+        except Exception as error:
+            self.submitting = False
+            await archive_error(interaction, error)
+            return
+        self.stop()
+        await interaction.edit_original_response(content="Tags confirmed." if self.on_confirm else "Tags set!", view=None)
+        if self.thread:
+            utility = interaction.client.get_cog("Utility")
+            names = ", ".join(tag.name for tag in self.selected_tags) or "No tags"
+            await utility.log(title="Post tags updated", message=f"{self.thread.jump_url}\n{names}\nBy: {interaction.user.mention}")
+
 
 class UploadModal(discord.ui.Modal, title="Upload Files"):
     def __init__(self, bot: commands.Bot):

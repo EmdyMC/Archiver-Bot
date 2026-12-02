@@ -21,6 +21,10 @@ class MyBot(commands.Bot):
 
         print("Syncing slash commands...")
         await self.tree.sync()
+        try:
+            await self.get_cog("ArchiveFunctions").sync_crosslink()
+        except discord.Forbidden:
+            print("Archive guild command sync skipped. The bot could not access the archive server.")
         print("Commands synced!")
 
 bot = MyBot()

@@ -1,9 +1,12 @@
 import discord
 from discord import app_commands
 from discord.ext import commands
-from pathlib import Path
-from constants import HIGHER_ROLES, ARCHIVER_CHAT, MODERATOR_ID, ILLEGAL_COMPONENTS, ARCHIVE_UPDATES, SUBMISSIONS_CHANNEL, ARCHIVED_TAG, NON_ARCHIVE_CATEGORIES, ARCHIVED_DESIGNER, SUBMITTER
+import logging
+from constants import ARCHIVE_GUILD_ID, HIGHER_ROLES, ARCHIVER_CHAT, MODERATOR_ID, ILLEGAL_COMPONENTS, ARCHIVE_UPDATES, SUBMISSIONS_CHANNEL, ARCHIVED_TAG, ARCHIVE_CATEGORIES, ARCHIVED_DESIGNER, SUBMITTER
 from cogs.utility import TagSelectView
+from cogs.parser_functions import ArchiveError, archive_error, archive_forum, archive_thread, split_post_messages
+
+logger = logging.getLogger(__name__)
 
 class SendBox(discord.ui.Modal, title="Send Message"):
     def __init__(self, has_embed: bool):
@@ -37,14 +40,22 @@ class SendBox(discord.ui.Modal, title="Send Message"):
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         utility_cog = interaction.client.get_cog("Utility")
-        if hasattr(self,'embed_title'):
-            new_embed = discord.Embed(title=self.embed_title.value, description=self.embed_text.value, colour=discord.Colour.from_str(self.embed_colour.value))
-            await self.target_channel.send(content=self.message_text.value, embed=new_embed)
-            await utility_cog.log(title="Message sent via bot", message=f"**Message content:**\n{self.message_text.value}\n**Embed content:**\nTitle: {new_embed.title}\nDescription: {new_embed.description}\n\n**By:** {interaction.user.mention}\n\n**In:** {self.target_channel.jump_url}")
-        else:
-            await self.target_channel.send(content=self.message_text.value)
-            await utility_cog.log(title="Message sent via bot", description=f"**Message content:**\n{self.message_text.value}\n\n**By:** {interaction.user.mention}\n\n**In:** {self.target_channel.jump_url}")
-        await interaction.followup.send(content="Message successfully sent!", ephemeral=True)
+        try:
+            kwargs = {"content": self.message_text.value}
+            if hasattr(self, "embed_title"):
+                kwargs["embed"] = discord.Embed(
+                    title=self.embed_title.value, description=self.embed_text.value,
+                    colour=discord.Colour.from_str(self.embed_colour.value),
+                )
+            await interaction.client.get_cog("Parser").change_message(self.target_channel, "send", **kwargs)
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        await interaction.followup.send("Message successfully sent!", ephemeral=True)
+        await utility_cog.log(
+            title="Message sent via bot",
+            message=f"{self.target_channel.jump_url}\nBy: {interaction.user.mention}\n{self.message_text.value[:1400]}",
+        )
 
 # Edit box
 class EditBox(discord.ui.Modal, title="Edit Message"):
@@ -80,6 +91,7 @@ class EditBox(discord.ui.Modal, title="Edit Message"):
             self.add_item(self.embed_text)
                 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
         new_content = self.message_text.value
         utility_cog = interaction.client.get_cog("Utility")
         new_embeds = []
@@ -108,15 +120,16 @@ class EditBox(discord.ui.Modal, title="Edit Message"):
                     log_embed.add_field(name="Embed Title Change", value=f"```ansi\n{title_diff}\n```", inline=False)
                 if desc_diff:
                     log_embed.add_field(name="Embed Description Change", value=f"```ansi\n{desc_diff}\n```", inline=False)
-            else:
-                pass
-            await self.target_message.edit(content=new_content, embeds=new_embeds, attachments=self.original_attachments, allowed_mentions=discord.AllowedMentions.none())
-            if log_embed:
-                await utility_cog.log_embed(embed=log_embed)
-            await interaction.response.send_message(content="Message successfully edited!", ephemeral=True)
-        except Exception as e:
-            await interaction.response.send_message(content=f"Error running edit command: {e}", ephemeral=True)
-            await utility_cog.log(title="Error running edit command", message=f"{e}")
+            await interaction.client.get_cog("Parser").change_message(
+                self.target_message.channel, "edit", target=self.target_message, content=new_content,
+                embeds=new_embeds, attachments=self.original_attachments,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        await interaction.followup.send("Message successfully edited!", ephemeral=True)
+        await utility_cog.log_embed(embed=log_embed)
 
 class DeleteMessageApprovalView(discord.ui.View):
     def __init__(self, target_message_id: int, target_channel_id: int, requester: discord.Member, timeout=3600):
@@ -152,13 +165,23 @@ class DeleteMessageApprovalView(discord.ui.View):
                     message_content+=f"\n**Title:** {message_embed_title}"
                 if message_embed_desc:
                     message_content+=f"\n**Description:** {message_embed_desc}"
-            log_message = await utility_cog.log(title="Bot message deleted", message=f"Requested by: {self.requester.mention}\nApproved by: {interaction.user.mention}\nContent: {message_content[:1900]}")
-            await interaction.followup.edit_message(message_id=interaction.message.id, embed=discord.Embed(title="✅ Approved",description=f"Message deletion request by {self.requester.mention} approved by {interaction.user.mention}\nLog message: {log_message.jump_url}"), view=None)
-            await target_message.delete()
-            self.stop()
-        except Exception as e:
-            await interaction.followup.send(content=f"Error approving message deletion request: {e}", ephemeral=True)
-            await utility_cog.log(title="Error approving message deletion request", description=f"{e}")
+            await interaction.client.get_cog("Parser").change_message(target_channel, "delete", target=target_message)
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        self.stop()
+        log_message = await utility_cog.log(
+            title="Bot message deleted",
+            message=f"Requested by: {self.requester.mention}\nApproved by: {interaction.user.mention}\nContent: {message_content[:1700]}",
+        )
+        log_link = f"\nLog message: {log_message.jump_url}" if log_message else ""
+        await interaction.followup.edit_message(
+            message_id=interaction.message.id,
+            embed=discord.Embed(title="✅ Approved", description=f"Message deletion approved by {interaction.user.mention}{log_link}"),
+            view=None,
+        )
+        await interaction.followup.send("Message deleted.", ephemeral=True)
+
     async def reject_callback(self, interaction: discord.Interaction):
         utility_cog = interaction.client.get_cog("Utility")
         try:
@@ -198,6 +221,10 @@ class PublishBox(discord.ui.Modal, title="Publish Post"):
             required=True
         )
         self.add_item(self.post_content)
+        self.continuation = discord.ui.TextInput(
+            label="Additional post sections", style=discord.TextStyle.long, required=False, max_length=4000,
+        )
+        self.add_item(self.continuation)
         self.update = discord.ui.Select(
             placeholder="Announce Update?",
             options=[discord.SelectOption(label="Yes", value="true"), discord.SelectOption(label="No", value="false", default=True)],
@@ -207,39 +234,62 @@ class PublishBox(discord.ui.Modal, title="Publish Post"):
         )
         self.update_selector = discord.ui.Label(text="Announce Updates?", component=self.update)
         self.add_item(self.update_selector)
-    async def on_submit(self, interaction: discord.Interaction):
+    async def on_submit(self, interaction):
         await interaction.response.defer(ephemeral=True)
-        utility_cog = interaction.client.get_cog("Utility")
-        channel = self.channel_select.values[0]
-        archive_channel = await interaction.client.fetch_channel(channel.id)
-        if any(phrase in self.post_content.value for phrase in ILLEGAL_COMPONENTS):
-            await interaction.followup.send(content="That message content is not allowed", ephemeral=True)
-            await utility_cog.log(title="Illegal content in post", message=f"```{self.post_content.value[:900]}```\n\nIn: <#{interaction.channel.jump_url}>\nBy: {interaction.user.mention}")
-            return
         try:
-            thread_with_message = await archive_channel.create_thread(name=self.post_title.value, content=self.post_content.value, allowed_mentions=discord.AllowedMentions.none())
-            new_thread = thread_with_message.thread
-            interaction.client.last_archive_thread = new_thread
-            await utility_cog.log(title="Post made", message=f"Link: {new_thread.jump_url}\nIn: {archive_channel.jump_url}\nBy: {interaction.user.mention}")
+            forum = await interaction.client.fetch_channel(self.channel_select.values[0].id)
+            if not archive_forum(forum, ARCHIVE_CATEGORIES) or forum.guild.id != interaction.guild_id:
+                raise ArchiveError("Choose an archive forum in this server.")
+            texts = split_post_messages(self.post_content.value, self.continuation.value)
+            if not texts:
+                raise ArchiveError("Enter the post content.")
+            if any(phrase in text for text in texts for phrase in ILLEGAL_COMPONENTS):
+                raise ArchiveError("That message content is not allowed.")
+            if forum.flags.require_tag:
+                async def publish(selected_interaction, tags):
+                    await self.complete_publish(selected_interaction, forum, texts, tags)
+
+                await interaction.followup.send(
+                    "Select tags for the new post.", ephemeral=True,
+                    view=TagSelectView(tags=forum.available_tags, on_confirm=publish, require_tag=True),
+                )
+            else:
+                await self.complete_publish(interaction, forum, texts)
+        except Exception as error:
+            await archive_error(interaction, error)
+
+    async def complete_publish(self, interaction, forum, texts, tags=()):
+        parser = interaction.client.get_cog("Parser")
+        new_thread, post_id = await parser.publish(forum, self.post_title.value, texts, tags)
+        interaction.client.last_archive_thread = new_thread
+        message = f"Published {new_thread.jump_url}."
+        if post_id is not None:
+            message += f" Post #{post_id}."
+        view = TagSelectView(tags=forum.available_tags, thread=new_thread) if forum.available_tags and not tags else discord.utils.MISSING
+        await interaction.followup.send(message, view=view, ephemeral=True)
+        utility = interaction.client.get_cog("Utility")
+        try:
+            await utility.log(title="Post made", message=f"{new_thread.jump_url}\nBy: {interaction.user.mention}")
             if self.update.values[0] == "true":
                 archive_updates = interaction.client.get_channel(ARCHIVE_UPDATES)
-                await archive_updates.send(content=f"Archived {new_thread.jump_url} in {archive_channel.jump_url}\n\n[Submission thread]({interaction.channel.jump_url})")
-            # Handle reposting from the archive and not a submission thread
-            if interaction.channel.parent.id == SUBMISSIONS_CHANNEL:
-                await interaction.channel.edit(applied_tags=[interaction.channel.parent.get_tag(ARCHIVED_TAG)])
-                link = await interaction.channel.send(content=f"Submission archived as {new_thread.jump_url} in {archive_channel.jump_url}")
+                await archive_updates.send(
+                    f"Archived {new_thread.jump_url} in {forum.jump_url}\n\n[Submission thread]({interaction.channel.jump_url})",
+                )
+            source = interaction.channel
+            if isinstance(source, discord.Thread) and source.parent_id == SUBMISSIONS_CHANNEL:
+                await source.edit(applied_tags=[source.parent.get_tag(ARCHIVED_TAG)])
+                link = await source.send(f"Submission archived as {new_thread.jump_url} in {forum.jump_url}")
                 await link.pin()
-            available_tags = new_thread.parent.available_tags
-            await interaction.followup.send(content="Set post tags. . .", view=TagSelectView(tags=available_tags, thread=new_thread), ephemeral=True)
-        except Exception as e:
-            await interaction.followup.send(content=f"Error publishing post to archive {e}", ephemeral=True)
-            await utility_cog.log(title="Error publishing post to archive", description=f"{e}")
+        except (discord.HTTPException, AttributeError):
+            logger.exception("Publish follow-up failed for thread %s", new_thread.id)
+
 
 # Append to last view
 class AppendPrompt(discord.ui.View):
-    def __init__(self, message: discord.Message):
+    def __init__(self, message: discord.Message, thread_id: int):
         super().__init__()
         self.message = message
+        self.thread_id = thread_id
         self.yes = discord.ui.Button(
             label="Same thread",
             custom_id="yes",
@@ -257,17 +307,13 @@ class AppendPrompt(discord.ui.View):
     async def append_to_new(self, interaction: discord.Interaction):
         append_modal = AppendBox(draft=self.message)
         await interaction.response.send_modal(append_modal)
-    async def append_to_last(self, interaction: discord.Interaction):
-        await interaction.response.defer()
-        archive_thread = getattr(interaction.client, "last_archive_thread", None)
-        utility_cog = interaction.client.get_cog("Utility")
+    async def append_to_last(self, interaction):
+        await interaction.response.defer(ephemeral=True)
         try:
-            appended_post = await archive_thread.send(content=self.message.content, allowed_mentions=discord.AllowedMentions.none())
-            await utility_cog.log(title="Post appended", message=f"**{appended_post.content[:900]}**\n\nIn: <#{archive_thread.id}>\n\nBy: {interaction.user.mention}")
-            await interaction.followup.send(content="Post published", ephemeral=True)
-        except Exception as e:
-            await interaction.followup.send(content=f"Error appending post to archive {e}", ephemeral=True)
-            await utility_cog.log(title="Error appending post to archive", message=f"{e}")
+            archive_thread = await interaction.client.fetch_channel(self.thread_id)
+            await append_post(interaction, archive_thread, self.message.content)
+        except Exception as error:
+            await archive_error(interaction, error)
 
 # Append Box
 class AppendBox(discord.ui.Modal, title="Append to post"):
@@ -288,24 +334,28 @@ class AppendBox(discord.ui.Modal, title="Append to post"):
             required=True
         )
         self.add_item(self.post_content)
-    async def on_submit(self, interaction: discord.Interaction):
+    async def on_submit(self, interaction):
         await interaction.response.defer(ephemeral=True)
-        utility_cog = interaction.client.get_cog("Utility")
-        archive_thread = interaction.client.get_channel(self.thread_select.values[0].id)
-        if archive_thread.parent.category.id in NON_ARCHIVE_CATEGORIES:
-            await interaction.followup.send(content="The given thread ID is not in an archive forum", ephemeral=True)
-            return
-        if any(phrase in self.post_content.value for phrase in ILLEGAL_COMPONENTS):
-            await interaction.followup.send(content="That message content is not allowed", ephemeral=True)
-            await utility_cog.log(title="Illegal content in post", message=f"```{self.post_content.value}```\n\nIn: <#{interaction.channel_id}>\nBy: {interaction.user.mention}")
-            return
         try:
-            appended_post = await archive_thread.send(content=self.post_content.value, allowed_mentions=discord.AllowedMentions.none())
-            await utility_cog.log(title="Post appended", message=f"**{appended_post.content[:900]}**\n\nIn: <#{archive_thread.id}>\n\nBy: {interaction.user.mention}")
-            await interaction.followup.send(content="Post published", ephemeral=True)
-        except Exception as e:
-            await interaction.followup.send(content=f"Error appending post to archive {e}", ephemeral=True)
-            await utility_cog.log(title="Error appending post to archive", description=f"{e}")
+            thread = await interaction.client.fetch_channel(self.thread_select.values[0].id)
+            await append_post(interaction, thread, self.post_content.value)
+        except Exception as error:
+            await archive_error(interaction, error)
+
+
+async def append_post(interaction, thread, content):
+    if not isinstance(thread, discord.Thread) or not archive_forum(thread.parent, ARCHIVE_CATEGORIES):
+        raise ArchiveError("Choose a thread in an archive forum.")
+    if any(phrase in content for phrase in ILLEGAL_COMPONENTS):
+        raise ArchiveError("That message content is not allowed.")
+    appended = await interaction.client.get_cog("Parser").change_message(
+        thread, "send", content=content, allowed_mentions=discord.AllowedMentions.none(),
+    )
+    await interaction.followup.send("Post appended.", ephemeral=True)
+    await interaction.client.get_cog("Utility").log(
+        title="Post appended", message=f"{appended.jump_url}\nBy: {interaction.user.mention}\n{content[:900]}",
+    )
+
 
 # Edit Title Box
 class EditTitleBox(discord.ui.Modal, title="Edit Post Title"):
@@ -354,13 +404,23 @@ class EditTitleApproval(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
         utility_cog = interaction.client.get_cog("Utility")
         try:
-            await utility_cog.log(title="Thread title updated", message=f"From: {self.post.name}\nTo: {self.title}\nRequested by: {self.requester.mention}\nApproved by: {interaction.user.mention}\nThread: {self.post.jump_url}")
-            await interaction.followup.edit_message(message_id=interaction.message.id, embed=discord.Embed(title="✅ Approved",description=f"Thread title change request by {self.requester.mention} approved by {interaction.user.mention}\nFrom: {self.post.name}\nTo: {self.title}\nThread: {self.post.jump_url}"), view=None)
-            await self.post.edit(name=self.title, archived=False)
-            self.stop()
-        except Exception as e:
-            await interaction.followup.send(content=f"Error approving thread title change request: {e}", ephemeral=True)
-            await utility_cog.log(title="Error approving thread title change request", message=f"{e}")
+            await interaction.client.get_cog("Parser").change_metadata(self.post, name=self.title, archived=False)
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        self.stop()
+        await interaction.followup.edit_message(
+            message_id=interaction.message.id,
+            embed=discord.Embed(title="✅ Approved", description=f"Renamed {self.post.jump_url} to {self.title}"),
+            view=None,
+        )
+        await interaction.followup.send("Post renamed.", ephemeral=True)
+        await utility_cog.log(
+            title="Thread title updated",
+            message=f"From: {self.post.name}\nTo: {self.title}\nRequested by: {self.requester.mention}\n"
+                    f"Approved by: {interaction.user.mention}\nThread: {self.post.jump_url}",
+        )
+
     async def reject_callback(self, interaction: discord.Interaction):
         utility_cog = interaction.client.get_cog("Utility")
         try:
@@ -399,16 +459,24 @@ class DeleteThreadApprovalView(discord.ui.View):
         utility_cog = interaction.client.get_cog("Utility")
         try:
             target_post = await interaction.client.fetch_channel(self.target_post_id)
-            parsed_file = Path.cwd() / "parsed" / f"{self.target_post_id}.json"
-            if parsed_file.exists():
-                parsed_file.unlink()
-            await utility_cog.log(title="Thread deleted", message=f"Requested by: {self.requester.mention}\nApproved by: {interaction.user.mention}\nThread: {target_post.name}\n In: {target_post.parent.jump_url}")
-            await interaction.followup.edit_message(message_id=interaction.message.id, embed=discord.Embed(title="✅ Approved",description=f"Thread deletion request by {self.requester.mention} approved by {interaction.user.mention}\nThread: {target_post.name} in {target_post.parent.jump_url}"), view=None)
-            await target_post.delete()
-            self.stop()
-        except Exception as e:
-            await interaction.followup.send(content=f"Error approving thread deletion request: {e}", ephemeral=True)
-            await utility_cog.log(title="Error approving thread deletion request", message=f"{e}")
+            aliases = await interaction.client.get_cog("Parser").delete_thread(target_post)
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        self.stop()
+        await interaction.followup.edit_message(
+            message_id=interaction.message.id,
+            embed=discord.Embed(title="✅ Approved", description=f"Deleted {target_post.name} from {target_post.parent.jump_url}"),
+            view=None,
+        )
+        suffix = f" {len(aliases)} crosspost(s) need a new original link." if aliases else ""
+        await interaction.followup.send(f"Archive post deleted.{suffix}", ephemeral=True)
+        links = "\n".join(f"https://discord.com/channels/{target_post.guild.id}/{alias}" for alias in aliases)
+        await utility_cog.log(
+            title="Thread deleted",
+            message=f"{target_post.name}\nRequested by: {self.requester.mention}\nApproved by: {interaction.user.mention}\n{links[:1200]}",
+        )
+
     async def reject_callback(self, interaction: discord.Interaction):
         utility_cog = interaction.client.get_cog("Utility")
         try:
@@ -422,6 +490,69 @@ class DeleteThreadApprovalView(discord.ui.View):
         if self.approval_message:
             await self.approval_message.edit(embed=discord.Embed(title="⌛ Timed Out",description=f"Thread deletion request by {self.requester.mention}"), view=None)
 
+class CrosslinkForumView(discord.ui.View):
+    def __init__(self, source, forums):
+        super().__init__(timeout=300)
+        self.source = source
+        self.forums = forums
+        self.page = 0
+        self.select = discord.ui.Select(placeholder="Choose an archive forum", row=0)
+        self.select.callback = self.select_forum
+        self.add_item(self.select)
+        self.show_page()
+
+    def show_page(self):
+        first = self.page * 25
+        self.select.options = [
+            discord.SelectOption(label=forum.name[:100], value=str(forum.id), description=forum.category.name[:100])
+            for forum in self.forums[first:first + 25]
+        ]
+        self.previous.disabled = first == 0
+        self.next.disabled = first + 25 >= len(self.forums)
+
+    @discord.ui.button(label="Previous", row=1)
+    async def previous(self, interaction, button):
+        self.page -= 1
+        self.show_page()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="Next", row=1)
+    async def next(self, interaction, button):
+        self.page += 1
+        self.show_page()
+        await interaction.response.edit_message(view=self)
+
+    async def select_forum(self, interaction):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            forum = await interaction.client.fetch_channel(int(self.select.values[0]))
+            if not archive_forum(forum):
+                raise ArchiveError("Choose a main archive forum.")
+            if forum.flags.require_tag:
+                async def crosslink(selected_interaction, tags):
+                    await self.complete_crosslink(selected_interaction, forum, tags)
+
+                await interaction.followup.send(
+                    "Select tags for the crosspost.", ephemeral=True,
+                    view=TagSelectView(tags=forum.available_tags, on_confirm=crosslink, require_tag=True),
+                )
+            else:
+                await self.complete_crosslink(interaction, forum)
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        self.stop()
+        await interaction.edit_original_response(content=f"Destination selected: {forum.mention}", view=None)
+
+    async def complete_crosslink(self, interaction, forum, tags=()):
+        parser = interaction.client.get_cog("Parser")
+        thread, post_id = await parser.crosslink(self.source, forum, tags)
+        options = {}
+        if forum.available_tags and not tags:
+            options["view"] = TagSelectView(tags=forum.available_tags, thread=thread)
+        await interaction.followup.send(f"Crossposted #{post_id} to {thread.jump_url}.", ephemeral=True, **options)
+
+
 class ArchiveFunctions(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -429,17 +560,29 @@ class ArchiveFunctions(commands.Cog):
         self.delete_ctx = app_commands.ContextMenu(name="Delete", callback=self.delete)
         self.publish_ctx = app_commands.ContextMenu(name="Publish post", callback=self.publish)
         self.append_ctx = app_commands.ContextMenu(name="Append post", callback=self.append)
+        self.crosslink_ctx = app_commands.ContextMenu(name="Crosslink", callback=self.crosslink)
+        self.archive_guild = discord.Object(id=ARCHIVE_GUILD_ID)
 
         self.bot.tree.add_command(self.edit_ctx)
         self.bot.tree.add_command(self.delete_ctx)
         self.bot.tree.add_command(self.publish_ctx)
         self.bot.tree.add_command(self.append_ctx)
+        self.bot.tree.add_command(self.crosslink_ctx, guild=self.archive_guild)
     
+    async def sync_crosslink(self):
+        # discord.py currently limits each scope to five message commands.
+        # Register just Crosslink so other guild commands are left in place.
+        await self.bot.http.upsert_guild_command(
+            self.bot.application_id, self.archive_guild.id,
+            {"name": self.crosslink_ctx.name, "type": self.crosslink_ctx.type.value},
+        )
+
     async def cog_unload(self):
         self.bot.tree.remove_command(self.edit_ctx.name, type=self.edit_ctx.type)
         self.bot.tree.remove_command(self.delete_ctx.name, type=self.delete_ctx.type)
         self.bot.tree.remove_command(self.publish_ctx.name, type=self.publish_ctx.type)
         self.bot.tree.remove_command(self.append_ctx.name, type=self.append_ctx.type)
+        self.bot.tree.remove_command(self.crosslink_ctx.name, type=self.crosslink_ctx.type, guild=self.archive_guild)
 
     # Messsage send
     @app_commands.command(name="send", description="Send a message via the bot to the current channel")
@@ -470,7 +613,7 @@ class ArchiveFunctions(commands.Cog):
             role_ids = [role.id for role in interaction.user.roles]
             archiver_chat = interaction.client.get_channel(ARCHIVER_CHAT)
             embed=discord.Embed(title="Message deletion request", description=f"{interaction.user.mention} wishes to delete {message.jump_url}")
-            view = DeleteMessageApprovalView(target_message_id=message.id, target_channel_id=interaction.channel_id, requester=interaction.user)
+            view = DeleteMessageApprovalView(target_message_id=message.id, target_channel_id=message.channel.id, requester=interaction.user)
             approval_message = await archiver_chat.send(embed=embed, view=view)
             view.approval_message = approval_message
             if MODERATOR_ID in role_ids:
@@ -492,7 +635,7 @@ class ArchiveFunctions(commands.Cog):
             append_modal = AppendBox(draft=message)
             await interaction.response.send_modal(append_modal)
         else:
-            prompt = AppendPrompt(message=message)
+            prompt = AppendPrompt(message=message, thread_id=last_thread.id)
             await interaction.response.send_message(content=f"Do you want to append to **{last_thread.name}** or a different thread?", view=prompt, ephemeral=True)
 
     # Delete post
@@ -514,6 +657,86 @@ class ArchiveFunctions(commands.Cog):
     async def edit_post(self, interaction: discord.Interaction, thread: discord.Thread):
         edit_modal = EditTitleBox(post=thread)
         await interaction.response.send_modal(edit_modal)
+
+    @app_commands.guild_only()
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def crosslink(self, interaction: discord.Interaction, message: discord.Message):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            if not archive_thread(message.channel) or message.id != message.channel.id:
+                raise ArchiveError("Use Crosslink on the starter message of an original main archive post.")
+            await interaction.client.get_cog("Parser").inspect_crosslink(message.channel)
+            forums = sorted(
+                (forum for forum in interaction.guild.forums
+                 if archive_forum(forum) and forum.id != message.channel.parent_id
+                 and forum.permissions_for(interaction.user).view_channel),
+                key=lambda forum: (forum.category.position, forum.position, forum.id),
+            )
+            if not forums:
+                raise ArchiveError("There are no other main archive forums available.")
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        await interaction.followup.send(
+            "Choose where to crosspost this design.", view=CrosslinkForumView(message.channel, forums), ephemeral=True,
+        )
+
+    @app_commands.command(name="move_post", description="Move an archive post to another forum")
+    @app_commands.guild_only()
+    @app_commands.describe(thread="The archive post to move", new_channel="The destination archive forum")
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def move_post(self, interaction: discord.Interaction, thread: discord.Thread, new_channel: discord.ForumChannel):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            if not archive_forum(thread.parent, ARCHIVE_CATEGORIES) or not archive_forum(new_channel, ARCHIVE_CATEGORIES):
+                raise ArchiveError("Choose a source post and a destination in the archive.")
+            if thread.parent_id == new_channel.id:
+                raise ArchiveError("The post is already in that forum.")
+            source = await interaction.client.fetch_channel(thread.id)
+            destination = await interaction.client.fetch_channel(new_channel.id)
+            names = {tag.name for tag in source.applied_tags}
+            initial = [tag for tag in destination.available_tags if tag.name in names]
+
+            async def confirm(selected_interaction, tags):
+                new_thread, post_id = await selected_interaction.client.get_cog("Parser").move_post(source, destination, tags)
+                prefix = f"Post #{post_id}" if post_id is not None else "Post"
+                await selected_interaction.followup.send(f"{prefix} moved to {new_thread.jump_url}.", ephemeral=True)
+                utility = selected_interaction.client.get_cog("Utility")
+                try:
+                    await utility.log(
+                        title="Archive post moved",
+                        message=f"{prefix} moved to {new_thread.jump_url} by {selected_interaction.user.mention}",
+                    )
+                except discord.HTTPException:
+                    logger.exception("Move audit message failed for thread %s", new_thread.id)
+
+            await interaction.followup.send(
+                f"Confirm tags for the move to {destination.mention}. The source thread will be deleted after the move.",
+                ephemeral=True, view=TagSelectView(
+                    tags=destination.available_tags, initial=initial, on_confirm=confirm,
+                    require_tag=destination.flags.require_tag,
+                ),
+            )
+        except Exception as error:
+            await archive_error(interaction, error)
+
+    @app_commands.command(name="link_post", description="Restore an existing post ID to a replacement archive thread")
+    @app_commands.guild_only()
+    @app_commands.describe(post_id="The original archive ID", thread="The replacement thread",
+                           replace_id="Confirm a different post ID already assigned to the replacement")
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def link_post(self, interaction: discord.Interaction, post_id: app_commands.Range[int, 1],
+                        thread: discord.Thread, replace_id: app_commands.Range[int, 1] | None = None):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await interaction.client.get_cog("Parser").relink(post_id, thread, replace_id)
+        except Exception as error:
+            await archive_error(interaction, error)
+            return
+        await interaction.followup.send(f"Linked post #{post_id} to {thread.jump_url}.", ephemeral=True)
+        await interaction.client.get_cog("Utility").log(
+            title="Archive post linked", message=f"Post #{post_id}: {thread.jump_url} by {interaction.user.mention}",
+        )
 
     # Grant role command
     @app_commands.command(name="grant_role", description="Bestow the archived designer or submitter role on someone")
