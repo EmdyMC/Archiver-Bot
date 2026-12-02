@@ -309,7 +309,7 @@ class Parser(commands.Cog):
                 raise ArchiveError("The archive database is unavailable. MONGO_URI is unset.")
             if self.store is None:
                 self.store = ArchiveStore(uri)
-            await self.db("initialize")
+            await self.db("check_schema")
             self.initialized = True
 
     async def fetch_thread(self, thread_id):
@@ -407,8 +407,6 @@ class Parser(commands.Cog):
             return original_id, result
         if post_id is None:
             post_id = await self.db("next_id")
-        elif move_from is None:
-            await self.discover_legacy_crossposts(thread, await self.db("design", post_id))
         data = candidate.data
         await apply_dimensions(self.dimension_resolver, data)
         apply_thumbnails(data)
@@ -696,8 +694,6 @@ class Parser(commands.Cog):
                 raise ArchiveError("Choose a main archive destination in this server.")
             if source.parent_id == destination.id:
                 raise ArchiveError("The original post is already in that forum.")
-            if source_id:
-                await self.discover_legacy_crossposts(source, await self.db("design", source_id))
             if source_id and any(alias["channel_id"] == str(destination.id) for alias in await self.db("crossposts", source_id)):
                 raise ArchiveError("This post already has a crosspost in that forum.")
             images = walk_archive_files(original["files"]["images"])
@@ -708,30 +704,6 @@ class Parser(commands.Cog):
             candidate = await self.prepare([text])
             await self.check_crosspost(destination, candidate)
             return await self.create_post(destination, source.name, [text], tags, candidate)
-
-    async def discover_legacy_crossposts(self, source, document):
-        # The former uploader saved merged forum IDs, but omitted alias thread IDs.
-        if not document or "source_tags" in document:
-            return
-        for forum_id in document.get("channel_ids", []):
-            if forum_id == str(source.parent_id):
-                continue
-            forum = source.guild.get_channel(int(forum_id))
-            if not archive_forum(forum):
-                continue
-            async for thread in self.iter_threads(forum):
-                starter = await self.starter(thread)
-                if starter is None or not starter.content.lstrip().startswith("## Original Post"):
-                    continue
-                try:
-                    target = parse_crosspost(starter.content.splitlines())
-                except ValueError:
-                    continue
-                if target == str(source.id):
-                    await self.db("save_crosspost", {
-                        "_id": str(thread.id), "post_id": document["post_id"], "channel_id": str(forum.id),
-                        "guild_id": str(forum.guild.id), "tags": post_tags(thread.applied_tags), "title": thread.name,
-                    })
 
     async def starter(self, thread):
         try:
@@ -863,9 +835,6 @@ class Parser(commands.Cog):
             if candidate:
                 await self.check_crosspost(source, candidate, thread_id=str(source.id))
                 check_moved_attachments(str(candidate.data), source.id)
-            if post_id:
-                await self.discover_legacy_crossposts(source, await self.db("design", post_id))
-
             # A niche-only move has no website data to save. Keep its copy and
             # deletion ordering the same, without requiring MongoDB.
             if not indexed:

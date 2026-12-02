@@ -1,16 +1,16 @@
 """MongoDB persistence for archive identities, designs, and pending work."""
 
-import json
-from pathlib import Path
-
 from bson import ObjectId
 from pymongo import MongoClient, ReturnDocument
-from pymongo.errors import DuplicateKeyError, OperationFailure
+from pymongo.errors import DuplicateKeyError
 from pymongo.read_concern import ReadConcern
 from pymongo.read_preferences import ReadPreference
 from pymongo.write_concern import WriteConcern
 
 from constants import COLLECTION_NAME, DATABASE_NAME
+
+
+ARCHIVE_SCHEMA_VERSION = 1
 
 
 class ArchiveError(ValueError):
@@ -46,73 +46,9 @@ class ArchiveStore:
         with self.client.start_session() as session:
             return session.with_transaction(callback, write_concern=WriteConcern("majority"))
 
-    def initialize(self):
-        # The manifest reserves IDs for tracked overrides, including posts with no
-        # legacy design document. Other legacy posts are backfilled oldest first.
-        reservations = json.loads(Path(__file__).with_name("archive_legacy_ids.json").read_text(encoding="utf-8"))
-        state_key = "post_id"
-        self.identities.create_index("thread_id", unique=True, sparse=True)
-        self.aliases.create_index("post_id")
-        self.aliases.create_index([("guild_id", 1), ("channel_id", 1)])
-        self.operations.create_index([("kind", 1), ("thread_id", 1)])
-        self.designs.create_index("thread_id", unique=True)
-        # A partial index permits the existing ObjectId documents to be backfilled
-        # in place. All subsequent writes supply a numeric application ID.
-        self.designs.create_index(
-            "post_id", unique=True, partialFilterExpression={"post_id": {"$exists": True}},
-        )
-
-        def validate_topology(session):
-            self.state.update_one({"_id": "schema"}, {"$setOnInsert": {"version": 0}}, upsert=True, session=session)
-
-        if self.state.find_one({"_id": "schema", "version": 1}):
-            return
-        try:
-            self.transaction(validate_topology)
-        except OperationFailure as error:
-            if error.code != 20:
-                raise
-            raise ArchiveError("Archive sync requires a MongoDB replica set or sharded cluster.") from error
-
-        highest = self.designs.find_one({"post_id": {"$exists": True}}, sort=[("post_id", -1)])
-        existing_max = highest["post_id"] if highest else 0
-        self.state.update_one(
-            {"_id": state_key}, {"$max": {"value": max(existing_max, *reservations.values())}}, upsert=True,
-        )
-        for thread_id, post_id in reservations.items():
-            identity = self.identities.find_one({"_id": post_id})
-            if identity and identity.get("thread_id") != thread_id:
-                raise ArchiveError(f"Migration conflict for reserved post #{post_id}.")
-            self.identities.update_one(
-                {"_id": post_id}, {"$setOnInsert": {"thread_id": thread_id, "status": "unindexed"}}, upsert=True,
-            )
-
-        legacy = list(self.designs.find({}, {"post_id": 1, "thread_id": 1, "channel_ids": 1, "channel_id": 1}))
-        if any(not isinstance(row.get("thread_id"), str) or not row["thread_id"].isdigit() for row in legacy):
-            raise ArchiveError("A legacy design has an invalid Discord thread ID. Correct it before migrating.")
-        for row in sorted(legacy, key=lambda item: int(item["thread_id"])):
-            thread_id = row["thread_id"]
-            identity = self.identity_for_thread(thread_id)
-            post_id = row.get("post_id") or (identity["_id"] if identity else self.next_id())
-            if identity and identity["_id"] != post_id:
-                raise ArchiveError(f"Migration conflict for thread {thread_id}.")
-            channels = row.get("channel_ids") or [row.get("channel_id")]
-            if not channels[0]:
-                raise ArchiveError(f"Legacy design {thread_id} has no source forum.")
-
-            def backfill(session):
-                self.identities.update_one(
-                    {"_id": post_id},
-                    {"$set": {"thread_id": thread_id, "channel_id": str(channels[0]), "status": "active"}},
-                    upsert=True, session=session,
-                )
-                if self.designs.update_one(
-                    {"_id": row["_id"], "post_id": {"$exists": False}}, {"$set": {"post_id": post_id}}, session=session,
-                ).modified_count:
-                    self.mark_dirty(post_id, session)
-
-            self.transaction(backfill)
-        self.state.update_one({"_id": "schema"}, {"$set": {"version": 1}})
+    def check_schema(self):
+        if not self.state.find_one({"_id": "schema", "version": ARCHIVE_SCHEMA_VERSION}, {"_id": 1}):
+            raise ArchiveError("The archive database needs setup. Run migrate_archive.py before starting archive sync.")
 
     def next_id(self):
         return self.state.find_one_and_update(
