@@ -7792,7 +7792,7 @@
             ]
           },
           "conditions": "",
-          "amount": 7.706,
+          "amount": 7.71,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7808,7 +7808,7 @@
             ]
           },
           "conditions": "",
-          "amount": 8.732,
+          "amount": 8.73,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7825,7 +7825,7 @@
             ]
           },
           "conditions": "",
-          "amount": 17.353,
+          "amount": 17.35,
           "interval": "h",
           "note": "",
           "variants": [
@@ -8220,93 +8220,6 @@
         "version": "1.21.11"
       },
       "notes": []
-    }
-  },
-  "37": {
-    "figures": [
-      {
-        "figure_number": 1,
-        "url": "https://cdn.discordapp.com/attachments/1315522702492172300/1501966831127101603/image.png"
-      }
-    ],
-    "rates": {
-      "drops": [
-        {
-          "version": "",
-          "items": {
-            "type": "concurrent",
-            "names": [
-              "Obsidian"
-            ]
-          },
-          "conditions": "",
-          "amount": 1350,
-          "interval": "h",
-          "note": "",
-          "variants": [
-            "No beacon",
-            "Diamond pickaxe"
-          ]
-        },
-        {
-          "version": "",
-          "items": {
-            "type": "concurrent",
-            "names": [
-              "Obsidian"
-            ]
-          },
-          "conditions": "",
-          "amount": 1440,
-          "interval": "h",
-          "note": "",
-          "variants": [
-            "No beacon",
-            "Netherite pickaxe"
-          ]
-        },
-        {
-          "version": "",
-          "items": {
-            "type": "concurrent",
-            "names": [
-              "Obsidian"
-            ]
-          },
-          "conditions": "",
-          "amount": 1800,
-          "interval": "h",
-          "note": "",
-          "variants": [
-            "With beacon",
-            "Diamond pickaxe"
-          ]
-        },
-        {
-          "version": "",
-          "items": {
-            "type": "concurrent",
-            "names": [
-              "Obsidian"
-            ]
-          },
-          "conditions": "",
-          "amount": 1800,
-          "interval": "h",
-          "note": "",
-          "variants": [
-            "With beacon",
-            "Netherite pickaxe"
-          ]
-        }
-      ],
-      "notes": [
-        {
-          "list_type": "dashed",
-          "text": "Rates are measured with Efficiency V and Unbreaking III enchantments.",
-          "children": []
-        }
-      ]
     }
   },
   "10": {
