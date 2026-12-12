@@ -115,6 +115,7 @@ COMMANDS_LIST = '''
 **/tracker_list**: Resend the submission tracker list, clearing the older one
 **/move_post**: Move an archive post to another forum while keeping its post ID
 **/link_post**: Restore an existing post ID to a replacement thread
+**/render_from_db**: Preview a database post in the current channel
 **/rebuild_site**: Request a rebuild of the archive website
 **Edit** *(App command)*: Edit a message sent by the bot
 **Delete** *(App command)*: Send a delete request to archiver chat for another archiver to approve

@@ -30,6 +30,7 @@ from links import DISCORD_URL_RE, DiscordTarget, discord_target, iter_discord_li
 from MessageDict import DiscordLink
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES, MENTION_RE, HIGHER_ROLES, PARSE_ROLES, MAIN_ARCHIVE_CATEGORIES
+from post_formatter import MEDIA_GALLERY, TEXT_DISPLAY, plan_post
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,24 @@ def split_post_messages(*parts):
         if chunk.strip():
             messages.append(chunk.rstrip("\r\n"))
     return [message for message in messages if message.strip()]
+
+
+def rendered_post_views(design):
+    views = []
+    for message in plan_post(design)["messages"]:
+        view = discord.ui.LayoutView()
+        for component in message["components"]:
+            if component["type"] == TEXT_DISPLAY:
+                view.add_item(discord.ui.TextDisplay(component["content"]))
+            elif component["type"] == MEDIA_GALLERY:
+                gallery = discord.ui.MediaGallery()
+                for item in component["items"]:
+                    gallery.add_item(media=item["media"]["url"])
+                view.add_item(gallery)
+            else:
+                raise ArchiveError(f"Unsupported render component type {component['type']}.")
+        views.append(view)
+    return views
 
 
 async def archive_error(interaction, error):
@@ -1068,6 +1087,45 @@ class Parser(commands.Cog):
             logger.exception("Could not post archive parse error for thread %s: %s", thread.id if thread else None, error)
             return False
         return True
+
+    @app_commands.command(name="render_from_db", description="Post a Components V2 preview from the archive database")
+    @app_commands.describe(post_id="The decimal archive post ID")
+    @app_commands.guild_only()
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def render_from_db(self, interaction: discord.Interaction, post_id: app_commands.Range[int, 1]):
+        await interaction.response.defer(ephemeral=True)
+        posted = []
+        try:
+            channel = interaction.channel
+            if not isinstance(channel, discord.abc.Messageable):
+                raise ArchiveError("Run this command in a channel or thread that can receive messages.")
+            await self.ensure_database()
+            design = await self.db("design", post_id)
+            if not design or design.get("guild_id") not in (None, str(interaction.guild_id)):
+                raise ArchiveError(f"Post #{post_id} was not found in this server.")
+            if not isinstance(design.get("post_data"), dict) or not design["post_data"]:
+                raise ArchiveError(f"Post #{post_id} has no design data to render.")
+
+            views = rendered_post_views(design)
+            allowed_mentions = discord.AllowedMentions.none()
+            for view in views:
+                posted.append(await channel.send(view=view, allowed_mentions=allowed_mentions))
+        except Exception as error:
+            remaining = []
+            for message in reversed(posted):
+                try:
+                    await message.delete()
+                except discord.NotFound:
+                    pass
+                except Exception:
+                    remaining.append(message.jump_url)
+                    logger.exception("Could not remove partial archive preview message %s", message.id)
+            if remaining:
+                logger.error("Could not finish rendering post #%s", post_id, exc_info=error)
+                error = ArchiveError(f"Rendering post #{post_id} failed. A partial preview remains at {remaining[-1]}.")
+            await archive_error(interaction, error)
+            return
+        await interaction.followup.send(f"Rendered post #{post_id}. {posted[0].jump_url}", ephemeral=True)
 
     @app_commands.command(name="parse_post", description="Resync an archive post with the database")
     @app_commands.describe(thread="A live archive thread", post_id="An existing archive post ID", thread_id="A Discord thread ID, including deleted crossposts")
