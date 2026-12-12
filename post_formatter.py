@@ -380,7 +380,8 @@ def _post_sections(design, post_id, images_first):
     figure_blocks = []
     for index, figure in enumerate(figures):
         url = _file_url(figure["url"])
-        markdown = f"- *Figure {figure['figure_number']}.* <{url}>"
+        label = f"*Figure {figure['figure_number']}.*"
+        markdown = f"- {_link(label, url)}"
         if index == 0:
             markdown = "## Figures\n" + markdown
         figure_blocks.append((markdown, url))
