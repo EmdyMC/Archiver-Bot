@@ -1276,10 +1276,7 @@ class Parser(commands.Cog):
             await interaction.response.send_message("Invalid post selection.", ephemeral=True)
             return
 
-        title = discord.utils.escape_markdown(designs[0]["title"], ignore_links=False)
-        await interaction.response.send_message(
-            f"**{title}**\n<{post_website_url(post_id)}>", allowed_mentions=discord.AllowedMentions.none(),
-        )
+        await interaction.response.send_message(post_website_url(post_id))
 
     @post.autocomplete("design")
     async def post_autocomplete(self, interaction: discord.Interaction, current: str):
