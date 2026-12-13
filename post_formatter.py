@@ -10,7 +10,7 @@ import argparse
 import json
 import re
 from decimal import Decimal, ROUND_HALF_UP
-from urllib.parse import unquote_plus, urlencode, urlsplit
+from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
 
 
 ARTICLES = {"a", "an", "the"}
@@ -36,9 +36,27 @@ COMPONENT_LIMIT = 40
 MEDIA_GALLERY_LIMIT = 10
 LINK_BUTTON_URL_LIMIT = 512
 DISCORD_CDN_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
+FILE_CDN_HOSTS = DISCORD_CDN_HOSTS | {"cdn.tmcc.dev"}
 VIEWABLE_SCHEMATICS = (".litematic", ".schem", ".schematic", ".nbt", ".mcstructure")
-FIGURE_REFERENCE = re.compile(r"\bfigures?\s+[1-9]\d*\b", re.IGNORECASE)
+FIGURE_NUMBER = r"[1-9]\d*"
+FIGURE_RANGE = re.compile(rf"({FIGURE_NUMBER})(?:[ \t]*[-–—][ \t]*({FIGURE_NUMBER}))?")
+FIGURE_REFERENCE = re.compile(
+    rf"\b(?:figure\s+(?P<figure_number>{FIGURE_NUMBER})"
+    rf"|(?P<figures_prefix>figures\s+)(?P<figure_list>{FIGURE_NUMBER}"
+    rf"(?:[ \t]*(?:[-–—&]|,[ \t]*(?:and\b)?|and\b)[ \t]*{FIGURE_NUMBER})*))\b",
+    re.IGNORECASE,
+)
 BASE36_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+INLINE_URL = r'https?://(?:[^\s<>()\[\]"`\\]|\([^\s<>()\[\]"`\\]*\))+'
+INLINE_LINK_RE = re.compile(
+    r"(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+    rf'|!?\[(?:\\.|[^\\\]\n])*\]\((?:<{INLINE_URL}>|{INLINE_URL})(?: +"[^"\n]*")?\)'
+    rf"|\]\([ \t]*(?:<{INLINE_URL}>|{INLINE_URL})(?=[ \t)])"
+    rf"|<(?P<autolink>{INLINE_URL})>"
+    rf"|(?P<bare>{INLINE_URL})"
+    rf"|{FIGURE_REFERENCE.pattern}",
+    re.IGNORECASE,
+)
 
 
 def _url(link):
@@ -278,6 +296,54 @@ def _file_url(link):
     return url
 
 
+def _link_figure_numbers(numbers, figure_urls):
+    def replace(match):
+        first = match[1]
+        last = match[2] or first
+        if first not in figure_urls or last not in figure_urls:
+            return match[0]
+        start, end = int(first), int(last)
+        if not 0 <= end - start < len(figure_urls):
+            return match[0]
+        labels = [str(number) for number in range(start, end + 1)]
+        if any(label not in figure_urls for label in labels):
+            return match[0]
+        return ", ".join(_link(label, figure_urls[label]) for label in labels)
+
+    return FIGURE_RANGE.sub(replace, numbers)
+
+
+def _inline_links(text, figure_urls):
+    """Link figure references and bare attachments around existing Markdown links and code."""
+
+    def replace(match):
+        if number := match["figure_number"]:
+            url = figure_urls.get(number)
+            return _link(match[0], url) if url else match[0]
+        if numbers := match["figure_list"]:
+            return match["figures_prefix"] + _link_figure_numbers(numbers, figure_urls)
+
+        bare = match["bare"]
+        url = bare.rstrip(".,;:!?*") if bare else match["autolink"]
+        if not url:
+            return match[0]
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return match[0]
+        if parts.hostname not in FILE_CDN_HOSTS:
+            return match[0]
+        name = " ".join(unquote(parts.path.rsplit("/", 1)[-1]).splitlines())
+        if not name or ("." not in name and not parts.path.startswith("/attachments/")):
+            return match[0]
+        delimiter = "`" * (1 + max(map(len, re.findall(r"`+", name)), default=0))
+        label = f"{delimiter} {name} {delimiter}" if delimiter != "`" else f"`{name}`"
+        punctuation = bare[len(url):] if bare else ""
+        return f"[{label}](<{_file_url(url)}>){punctuation}"
+
+    return INLINE_LINK_RE.sub(replace, text)
+
+
 def _schematic_viewer_url(node):
     url = _file_url(node["url"])
     if urlsplit(url).path.lower().endswith(VIEWABLE_SCHEMATICS):
@@ -315,16 +381,6 @@ def _file_nodes(nodes):
             yield node
 
 
-def _labeled_images(nodes):
-    for node in nodes:
-        if node["type"] == "folder":
-            children = list(_labeled_images(node["children"]))
-            if children:
-                yield {**node, "children": children}
-        elif node.get("note", "").strip():
-            yield node
-
-
 def _file_group(nodes, singular, plural, *, include_view=False):
     if not nodes:
         return []
@@ -335,10 +391,9 @@ def _file_group(nodes, singular, plural, *, include_view=False):
     return [f"- {plural}:", *_file_tree(nodes, depth=1, include_view=include_view)]
 
 
-def _files(files, website_url, images_first):
+def _files(files, website_url):
     schematics = files.get("schematics", [])
     worlds = files.get("world_downloads", [])
-    images = _file_group(list(_labeled_images(files.get("images", []))), "Image", "Images")
     has_folders = any(node["type"] == "folder" for group in files.values() for node in group)
     browser_url = website_url + "?modal=file-browser" if website_url and has_folders else None
     world_folders = any(node["type"] == "folder" for node in worlds)
@@ -351,10 +406,10 @@ def _files(files, website_url, images_first):
     else:
         downloads.extend(_file_group(worlds, "World Download", "World Downloads"))
 
-    return images + downloads if images_first else downloads + images
+    return downloads
 
 
-def _sections(post, file_rows):
+def _sections(post, file_rows, figure_urls):
     instructions = post.get("instructions") or {}
     candidates = [
         ("Designers", _contributors(post.get("designers", []))),
@@ -382,6 +437,8 @@ def _sections(post, file_rows):
     sections = []
     for title, lines in candidates:
         if lines:
+            if title != "Files":
+                lines = [_inline_links(line, figure_urls) for line in lines]
             markdown = "\n".join([f"## {title}", *lines])
             sections.append((title, [[_text_display(markdown)]]))
     return sections
@@ -422,12 +479,16 @@ def _link_button(label, url):
     return {"type": BUTTON, "style": LINK_BUTTON_STYLE, "label": label, "url": url}
 
 
-def _post_sections(design, post_id, images_first):
+def _post_sections(design, post_id, top_message_url=None):
     post = design.get("post_data", design)
     website_url = _website_url(design, post_id)
     files = post.get("files", {})
     images = [_file_url(node["url"]) for node in _file_nodes(files.get("images", []))]
-    text_sections = _sections(post, _files(files, website_url, images_first))
+    figures = [
+        (str(figure["figure_number"]), _file_url(figure["url"]))
+        for figure in sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
+    ]
+    text_sections = _sections(post, _files(files, website_url), dict(figures))
     sections = []
     if images:
         first_image_components = [_media_gallery(images[:1])]
@@ -437,11 +498,9 @@ def _post_sections(design, post_id, images_first):
 
     sections.extend(text_sections)
 
-    figures = sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
     figure_groups = []
-    for index, figure in enumerate(figures):
-        url = _file_url(figure["url"])
-        label = f"*Figure {figure['figure_number']}.*"
+    for index, (number, url) in enumerate(figures):
+        label = f"*Figure {number}.*"
         markdown = f"- {_link(label, url)}"
         if index == 0:
             markdown = "## Figures\n" + markdown
@@ -465,7 +524,9 @@ def _post_sections(design, post_id, images_first):
     viewer_url = next((url for url in viewer_urls if url), None)
     if viewer_url and len(viewer_url) <= LINK_BUTTON_URL_LIMIT:
         buttons.append(_link_button("View Schematic", viewer_url))
-    if buttons:
+    if buttons or top_message_url:
+        # Reserve space before Discord gives us the first message's URL.
+        buttons.append(_link_button("Jump to top", top_message_url))
         if not sections:
             sections.append(("Links", []))
         sections[-1][1].append([{"type": ACTION_ROW, "components": buttons}])
@@ -485,9 +546,9 @@ def _component_markdown(components):
     )
 
 
-def format_post(design, *, post_id=None, images_first=False):
+def format_post(design, *, post_id=None):
     """Return the continuous Markdown preview in section order."""
-    sections = _post_sections(design, post_id, images_first)
+    sections = _post_sections(design, post_id)
     return _component_markdown(component for _, groups in sections for group in groups for component in group)
 
 
@@ -583,11 +644,11 @@ def _section_components(title, groups, max_length):
     yield from _pack_components(parts, max_length)
 
 
-def plan_post(design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, images_first=False):
-    """Return Markdown previews and Components V2 message bodies in posting order."""
+def plan_post(design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, top_message_url=None):
+    """Return Markdown previews and Discord message bodies with an optional jump link."""
     if not 1 <= max_length <= TEXT_DISPLAY_LIMIT:
         raise ValueError(f"max_length must be between 1 and {TEXT_DISPLAY_LIMIT}.")
-    sections = _post_sections(design, post_id, images_first)
+    sections = _post_sections(design, post_id, top_message_url)
     section_groups = (
         group
         for title, blocks in sections
@@ -600,6 +661,9 @@ def plan_post(design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, images_fir
         previews.append(_component_markdown(components))
     if not messages:
         raise ValueError("The record has no Discord post content.")
+    footer = messages[-1]["components"][-1]
+    if footer["type"] == ACTION_ROW and not top_message_url:
+        footer["components"].pop()
     return {"starter": previews[0], "replies": previews[1:], "messages": messages, "max_length": max_length}
 
 
@@ -609,7 +673,7 @@ def _main():
     cli.add_argument("--design", help="Decimal post ID, slug, or Discord thread ID for a record in an export")
     cli.add_argument("--post-id", type=int, help="Decimal post ID for a bare post_data object")
     cli.add_argument("--plan", action="store_true", help="Print the Discord Components V2 message plan as JSON")
-    cli.add_argument("--images-first", action="store_true", help="Put image links first under Files")
+    cli.add_argument("--top-message-url", help="Include a Jump to top button in the message plan")
     args = cli.parse_args()
 
     try:
@@ -629,10 +693,10 @@ def _main():
             cli.error("expected a JSON object or a design export")
 
         if args.plan:
-            plan = plan_post(design, post_id=args.post_id, images_first=args.images_first)
+            plan = plan_post(design, post_id=args.post_id, top_message_url=args.top_message_url)
             print(json.dumps(plan, indent=2, ensure_ascii=False))
         else:
-            print(format_post(design, post_id=args.post_id, images_first=args.images_first))
+            print(format_post(design, post_id=args.post_id))
     except (OSError, ValueError, KeyError, TypeError) as error:
         cli.error(str(error))
 

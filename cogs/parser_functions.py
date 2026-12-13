@@ -213,9 +213,9 @@ def _rendered_post_component(component):
     raise ArchiveError(f"Unsupported render component type {component_type}.")
 
 
-def rendered_post_views(design):
+def rendered_post_views(design, *, top_message_url=None):
     views = []
-    for message in plan_post(design)["messages"]:
+    for message in plan_post(design, top_message_url=top_message_url)["messages"]:
         view = discord.ui.LayoutView()
         for component in message["components"]:
             view.add_item(_rendered_post_component(component))
@@ -1118,8 +1118,14 @@ class Parser(commands.Cog):
 
             views = rendered_post_views(design)
             allowed_mentions = discord.AllowedMentions.none()
-            for view in views:
-                posted.append(await channel.send(view=view, allowed_mentions=allowed_mentions))
+            top_message = await channel.send(view=views[0], allowed_mentions=allowed_mentions)
+            posted.append(top_message)
+            footer_view = rendered_post_views(design, top_message_url=top_message.jump_url)[-1]
+            if len(views) == 1:
+                await top_message.edit(view=footer_view, allowed_mentions=allowed_mentions)
+            else:
+                for view in [*views[1:-1], footer_view]:
+                    posted.append(await channel.send(view=view, allowed_mentions=allowed_mentions))
         except Exception as error:
             remaining = []
             for message in reversed(posted):
