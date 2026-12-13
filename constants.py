@@ -103,6 +103,8 @@ BUILDING_SERVERS = '''<:decorators:1422937102936703026> [**TMC Decorators**](htt
 '''
 
 COMMANDS_LIST = '''
+## Archive lookup:
+**/post**: Search by title or enter a base-36 post ID to share its website link in chat
 ## Helper commands:
 **/tag_selector**: Set the tags of the current submission/archive corrections/ help forum post
 **Pin** *(App command)*: Pin the selected message
@@ -114,9 +116,10 @@ COMMANDS_LIST = '''
 **/track**: Make a post in #submission-tracker for the submission post you are in
 **/tracker_list**: Resend the submission tracker list, clearing the older one
 **/move_post**: Move an archive post to another forum while keeping its post ID
-**/link_post**: Restore an existing post ID to a replacement thread
-**/restore_post**: Recreate a deleted Discord thread from its saved text and restore its archive post
-**/render_from_db**: Preview a database post in the current channel
+**/link_post**: Link a base-36 post ID to a replacement thread
+**/restore_post**: Recreate a deleted Discord thread from its saved text using its base-36 post ID
+**/render_from_db**: Preview an archive post by base-36 ID in the current channel
+**/parse_post**: Resync an archive post by thread, Discord thread ID, or base-36 post ID
 **/rebuild_site**: Request a rebuild of the archive website
 **Edit** *(App command)*: Edit a message sent by the bot
 **Delete** *(App command)*: Send a delete request to archiver chat for another archiver to approve

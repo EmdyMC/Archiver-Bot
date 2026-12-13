@@ -2,6 +2,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import logging
+from archive_ids import decode_post_id, encode_post_id
 from constants import ARCHIVE_GUILD_ID, HIGHER_ROLES, ARCHIVER_CHAT, MODERATOR_ID, ILLEGAL_COMPONENTS, ARCHIVE_UPDATES, SUBMISSIONS_CHANNEL, ARCHIVED_TAG, ARCHIVE_CATEGORIES, ARCHIVED_DESIGNER, SUBMITTER
 from cogs.utility import TagSelectView
 from cogs.parser_functions import ArchiveError, archive_error, archive_forum, archive_thread, split_post_messages
@@ -264,7 +265,7 @@ class PublishBox(discord.ui.Modal, title="Publish Post"):
         interaction.client.last_archive_thread = new_thread
         message = f"Published {new_thread.jump_url}."
         if post_id is not None:
-            message += f" Post #{post_id}."
+            message += f" Post #{encode_post_id(post_id)}."
         view = TagSelectView(tags=forum.available_tags, thread=new_thread) if forum.available_tags and not tags else discord.utils.MISSING
         await interaction.followup.send(message, view=view, ephemeral=True)
         utility = interaction.client.get_cog("Utility")
@@ -471,7 +472,7 @@ class DeleteThreadApprovalView(discord.ui.View):
         )
         summary = "Discord thread deleted."
         if post_id is not None:
-            summary += f" The archive kept post #{post_id}. Use `/restore_post` to recreate its thread."
+            summary += f" The archive kept post #{encode_post_id(post_id)}. Use `/restore_post` to recreate its thread."
         if aliases:
             summary += f" {len(aliases)} crosspost(s) still point to the deleted thread."
         await interaction.followup.send(summary, ephemeral=True)
@@ -555,7 +556,9 @@ class CrosslinkForumView(discord.ui.View):
         options = {}
         if forum.available_tags and not tags:
             options["view"] = TagSelectView(tags=forum.available_tags, thread=thread)
-        await interaction.followup.send(f"Crossposted #{post_id} to {thread.jump_url}.", ephemeral=True, **options)
+        await interaction.followup.send(
+            f"Crossposted #{encode_post_id(post_id)} to {thread.jump_url}.", ephemeral=True, **options,
+        )
 
 
 class ArchiveFunctions(commands.Cog):
@@ -704,7 +707,7 @@ class ArchiveFunctions(commands.Cog):
 
             async def confirm(selected_interaction, tags):
                 new_thread, post_id = await selected_interaction.client.get_cog("Parser").move_post(source, destination, tags)
-                prefix = f"Post #{post_id}" if post_id is not None else "Post"
+                prefix = f"Post #{encode_post_id(post_id)}" if post_id is not None else "Post"
                 await selected_interaction.followup.send(f"{prefix} moved to {new_thread.jump_url}.", ephemeral=True)
                 utility = selected_interaction.client.get_cog("Utility")
                 try:
@@ -727,34 +730,37 @@ class ArchiveFunctions(commands.Cog):
 
     @app_commands.command(name="link_post", description="Restore an existing post ID to a replacement archive thread")
     @app_commands.guild_only()
-    @app_commands.describe(post_id="The original archive ID", thread="The replacement thread",
-                           replace_id="Confirm a different post ID already assigned to the replacement")
+    @app_commands.describe(post_id="The original base-36 archive post ID", thread="The replacement thread",
+                           replace_id="The base-36 ID already assigned to the replacement, if any")
     @app_commands.checks.has_any_role(*HIGHER_ROLES)
-    async def link_post(self, interaction: discord.Interaction, post_id: app_commands.Range[int, 1],
-                        thread: discord.Thread, replace_id: app_commands.Range[int, 1] | None = None):
+    async def link_post(self, interaction: discord.Interaction, post_id: str,
+                        thread: discord.Thread, replace_id: str | None = None):
         await interaction.response.defer(ephemeral=True)
         try:
-            await interaction.client.get_cog("Parser").relink(post_id, thread, replace_id)
+            archive_id = decode_post_id(post_id)
+            replacement_post_id = decode_post_id(replace_id) if replace_id is not None else None
+            await interaction.client.get_cog("Parser").relink(archive_id, thread, replacement_post_id)
         except Exception as error:
             await archive_error(interaction, error)
             return
-        await interaction.followup.send(f"Linked post #{post_id} to {thread.jump_url}.", ephemeral=True)
+        display_id = encode_post_id(archive_id)
+        await interaction.followup.send(f"Linked post #{display_id} to {thread.jump_url}.", ephemeral=True)
         await interaction.client.get_cog("Utility").log(
-            title="Archive post linked", message=f"Post #{post_id}: {thread.jump_url} by {interaction.user.mention}",
+            title="Archive post linked", message=f"Post #{display_id}: {thread.jump_url} by {interaction.user.mention}",
         )
 
     @app_commands.command(name="restore_post", description="Recreate a deleted archive post from its saved Discord text")
     @app_commands.guild_only()
-    @app_commands.describe(post_id="The original archive ID", new_channel="Use a different archive forum")
+    @app_commands.describe(post_id="The original base-36 archive post ID", new_channel="Use a different archive forum")
     @app_commands.checks.has_any_role(*HIGHER_ROLES)
-    async def restore_post(self, interaction: discord.Interaction, post_id: app_commands.Range[int, 1],
+    async def restore_post(self, interaction: discord.Interaction, post_id: str,
                            new_channel: discord.ForumChannel | None = None):
         await interaction.response.defer(ephemeral=True)
         parser = interaction.client.get_cog("Parser")
 
         async def restore(selected_interaction, tags=None):
-            thread, manual = await parser.restore_post(post_id, interaction.guild_id, forum, tags=tags)
-            summary = f"Restored post #{post_id} to {thread.jump_url}."
+            thread, manual = await parser.restore_post(archive_id, interaction.guild_id, forum, tags=tags)
+            summary = f"Restored post #{display_id} to {thread.jump_url}."
             if manual:
                 summary += f" {len(manual)} crosspost(s) need a manual link update."
             await selected_interaction.followup.send(summary, ephemeral=True)
@@ -768,10 +774,12 @@ class ArchiveFunctions(commands.Cog):
                 logger.exception("Restore audit message failed for thread %s", thread.id)
 
         try:
-            _, _, forum, tags = await parser.restore_details(post_id, interaction.guild_id, new_channel)
+            archive_id = decode_post_id(post_id)
+            display_id = encode_post_id(archive_id)
+            _, _, forum, tags = await parser.restore_details(archive_id, interaction.guild_id, new_channel)
             if forum.flags.require_tag and not tags:
                 await interaction.followup.send(
-                    f"Choose a tag to restore post #{post_id} in {forum.mention}.", ephemeral=True,
+                    f"Choose a tag to restore post #{display_id} in {forum.mention}.", ephemeral=True,
                     view=TagSelectView(forum.available_tags, on_confirm=restore, require_tag=True),
                 )
             else:

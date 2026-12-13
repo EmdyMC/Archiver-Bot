@@ -1,12 +1,13 @@
 """MongoDB persistence for archive identities, designs, and pending work."""
 
 from bson import ObjectId
-from pymongo import MongoClient, ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo import MongoClient, ReturnDocument, timeout
+from pymongo.errors import ConnectionFailure, DuplicateKeyError, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.read_preferences import ReadPreference
 from pymongo.write_concern import WriteConcern
 
+from archive_ids import encode_post_id
 from constants import COLLECTION_NAME, DATABASE_NAME
 
 
@@ -28,8 +29,16 @@ def combined_metadata(document, crossposts):
     return {"channel_ids": channels, "tags": list(tags.values())}
 
 
+def _searchable_title(document):
+    if document and document.get("is_deleted") is not True:
+        title = document.get("title")
+        if isinstance(title, str) and title:
+            return title
+    return None
+
+
 class ArchiveStore:
-    def __init__(self, uri):
+    def __init__(self, uri, *, on_post_titles_changed=None):
         self.client = MongoClient(uri, serverSelectionTimeoutMS=5000, timeoutMS=15000)
         db = self.client.get_database(DATABASE_NAME, write_concern=WriteConcern("majority"))
         self.designs = db[COLLECTION_NAME]
@@ -38,6 +47,7 @@ class ArchiveStore:
         self.state = db.archive_state
         self.operations = db.archive_operations
         self.rebuilds = db.archive_rebuilds
+        self.on_post_titles_changed = on_post_titles_changed
 
     def close(self):
         self.client.close()
@@ -45,6 +55,22 @@ class ArchiveStore:
     def transaction(self, callback):
         with self.client.start_session() as session:
             return session.with_transaction(callback, write_concern=WriteConcern("majority"))
+
+    def _write_designs(self, callback):
+        titles_changed = False
+        try:
+            result, titles_changed = self.transaction(callback)
+            return result
+        except PyMongoError as error:
+            # A lost commit response can leave the search titles changed.
+            titles_changed = (
+                isinstance(error, ConnectionFailure) or error.timeout
+                or error.has_error_label("UnknownTransactionCommitResult")
+            )
+            raise
+        finally:
+            if titles_changed and self.on_post_titles_changed is not None:
+                self.on_post_titles_changed()
 
     def check_schema(self):
         if not self.state.find_one({"_id": "schema", "version": ARCHIVE_SCHEMA_VERSION}, {"_id": 1}):
@@ -64,6 +90,15 @@ class ArchiveStore:
 
     def design(self, post_id, session=None):
         return self.designs.find_one({"post_id": post_id}, session=session)
+
+    def website_designs(self, post_id=None):
+        criteria = {
+            "post_id": post_id if post_id is not None else {"$gt": 0},
+            "is_deleted": {"$ne": True},
+            "title": {"$type": "string", "$ne": ""},
+        }
+        with timeout(1.5):
+            return list(self.designs.find(criteria, {"_id": 0, "post_id": 1, "title": 1}))
 
     def alias(self, thread_id, session=None):
         return self.aliases.find_one({"_id": str(thread_id)}, session=session)
@@ -171,31 +206,33 @@ class ArchiveStore:
             {"_id": post_id}, {"$set": metadata, "$unset": removed},
             session=session,
         )
+        projection = {"title": 1, "is_deleted": 1}
         if former_thread_id:
-            deleted = self.designs.update_one(
+            deleted = self.designs.find_one_and_update(
                 {"post_id": post_id, "is_deleted": {"$ne": True}},
                 {"$set": {"is_deleted": True}, "$currentDate": {"deleted_at": True}},
-                session=session,
-            ).modified_count
+                projection=projection, return_document=ReturnDocument.BEFORE, session=session,
+            )
         else:
-            deleted = self.designs.delete_one({"post_id": post_id}, session=session).deleted_count
-        if deleted:
+            deleted = self.designs.find_one_and_delete({"post_id": post_id}, projection=projection, session=session)
+        if deleted is not None:
             self.mark_dirty(post_id, session)
-        return bool(deleted)
+        return deleted is not None, _searchable_title(deleted) is not None
 
     def save_design(self, post_id, document, *, source_messages=None, operation=None, move_from=None, replace_id=None,
                     restore_from=None):
         def save(session):
+            retired_title = False
             if restore_from is not None and not self.identities.find_one(
                 {"_id": post_id, "status": "deleted", "former_thread_id": restore_from}, session=session,
             ):
-                raise ArchiveError(f"Post #{post_id} has already been restored or relinked.")
+                raise ArchiveError(f"Post #{encode_post_id(post_id)} has already been restored or relinked.")
             current = self.identity_for_thread(document["thread_id"], session)
             if current and current["_id"] != post_id:
                 if current["_id"] != replace_id:
-                    raise ArchiveError(f"This thread already belongs to post #{current['_id']}.")
+                    raise ArchiveError(f"This thread already belongs to post #{encode_post_id(current['_id'])}.")
                 self.aliases.update_many({"post_id": replace_id}, {"$set": {"post_id": post_id}}, session=session)
-                self._retire(replace_id, session)
+                _, retired_title = self._retire(replace_id, session)
 
             for thread_id in {document["thread_id"], move_from} - {None}:
                 old_alias = self.alias(thread_id, session)
@@ -232,25 +269,27 @@ class ArchiveStore:
                 self.commit_move(operation, session)
             else:
                 self.finish_write(operation, session)
-            return "created" if old is None else "updated" if changed else "unchanged"
+            status = "created" if old is None else "updated" if changed else "unchanged"
+            return status, retired_title or _searchable_title(old) != _searchable_title(new)
 
         try:
-            return self.transaction(save)
+            return self._write_designs(save)
         except DuplicateKeyError as error:
             raise ArchiveError("This thread or post ID was indexed by another operation. Please retry.") from error
 
     def save_crosspost(self, alias, *, operation=None, move_from=None):
         def save(session):
+            retired_title = False
             new_alias = alias.copy()
             post_id = new_alias["post_id"]
             original = self.design(post_id, session)
             if not original or original.get("is_deleted"):
-                raise ArchiveError(f"Original post #{post_id} is missing from the archive index.")
+                raise ArchiveError(f"Original post #{encode_post_id(post_id)} is missing from the archive index.")
             current = self.identity_for_thread(move_from or new_alias["_id"], session)
             if current:
                 if current["_id"] == post_id or self.crossposts(current["_id"], session):
                     raise ArchiveError("This original still has crossposts pointing to it.")
-                self._retire(current["_id"], session)
+                _, retired_title = self._retire(current["_id"], session)
             old = self.alias(move_from or new_alias["_id"], session)
             if move_from:
                 self.aliases.delete_one({"_id": move_from}, session=session)
@@ -266,9 +305,10 @@ class ArchiveStore:
                 self.commit_move(operation, session)
             else:
                 self.finish_write(operation, session)
-            return "unchanged" if old == new_alias else ("updated" if old else "created")
+            status = "unchanged" if old == new_alias else ("updated" if old else "created")
+            return status, retired_title
 
-        return self.transaction(save)
+        return self._write_designs(save)
 
     def save_source_messages(self, post_id, thread_id, messages):
         self.identities.update_one(
@@ -282,7 +322,7 @@ class ArchiveStore:
             if alias:
                 document = self.design(alias["post_id"], session)
                 if document is not None and "source_tags" not in document:
-                    return False
+                    return False, False
                 changes = {}
                 if tags is not None and tags != alias.get("tags"):
                     changes["tags"] = tags
@@ -293,21 +333,21 @@ class ArchiveStore:
                     if not self._recompute(alias["post_id"], session):
                         self.mark_dirty(alias["post_id"], session)
                 self.finish_write(operation, session)
-                return True
+                return True, False
             identity = self.identity_for_thread(thread_id, session)
             if not identity or identity["status"] != "active":
-                return False
+                return False, False
             post_id = identity["_id"]
             document = self.design(post_id, session)
             if not document:
-                return False
+                return False, False
             changed = {}
             if title is not None:
                 changed.update(title=title, slug=slug)
             if tags is not None:
                 changed["source_tags"] = tags
                 if "source_channel_id" not in document:
-                    return False
+                    return False, False
                 changed.update(combined_metadata({**document, **changed}, self.crossposts(post_id, session)))
             changed = {key: value for key, value in changed.items() if document.get(key) != value}
             if changed:
@@ -315,17 +355,19 @@ class ArchiveStore:
                 if changed.keys() - {"source_tags", "source_channel_id"}:
                     self.mark_dirty(post_id, session)
             self.finish_write(operation, session)
-            return True
+            title_changed = "title" in changed and _searchable_title(document) != _searchable_title({**document, **changed})
+            return True, title_changed
 
-        return self.transaction(save)
+        return self._write_designs(save)
 
     def remove_thread(self, thread_id, *, park=None, operation=None):
         def remove(session):
             identity = self.identity_for_thread(thread_id, session)
             alias = self.alias(thread_id, session)
             removed = False
+            retired_title = False
             if identity:
-                removed = self._retire(identity["_id"], session, former_thread_id=None if park else thread_id)
+                removed, retired_title = self._retire(identity["_id"], session, former_thread_id=None if park else thread_id)
                 if park:
                     self.identities.update_one(
                         {"_id": identity["_id"]}, {"$set": {**park, "status": "niche"}}, session=session,
@@ -339,6 +381,6 @@ class ArchiveStore:
                 self.commit_move(operation, session)
             else:
                 self.finish_operation(operation, session)
-            return removed
+            return removed, retired_title
 
-        return self.transaction(remove)
+        return self._write_designs(remove)

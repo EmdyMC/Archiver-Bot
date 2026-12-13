@@ -28,11 +28,15 @@ from manual_schematics import ManualSchematicsError, load_manual_schematics, mer
 from thumbnails import VIDEO_EXTENSIONS, apply_thumbnails, url_extension
 from links import DISCORD_URL_RE, DiscordTarget, discord_target, iter_discord_links, link_url, new_discord_link
 from MessageDict import DiscordLink
+from archive_ids import decode_post_id, encode_post_id, post_website_url
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES, MENTION_RE, HIGHER_ROLES, PARSE_ROLES, MAIN_ARCHIVE_CATEGORIES
 from post_formatter import ACTION_ROW, BUTTON, MEDIA_GALLERY, SEPARATOR, TEXT_DISPLAY, plan_post
 
 logger = logging.getLogger(__name__)
+
+POST_TITLE_REFRESH_INTERVAL = 24 * 60 * 60
+POST_TITLE_REFRESH_RETRY = 30
 
 class DiscordLinkResolver:
     def __init__(self, bot: commands.Bot, *, fresh_thread_id=None):
@@ -315,14 +319,19 @@ class Parser(commands.Cog):
         self.active_resyncs = 0
         self.gateway_retries = {}
         self.worker = None
+        self.post_titles: tuple[tuple[str, str, str], ...] = ()
+        self.post_titles_changed = asyncio.Event()
+        self.post_titles_worker = None
 
     async def cog_load(self):
         self.worker = asyncio.create_task(self.run_pending_work())
+        self.post_titles_worker = asyncio.create_task(self.refresh_post_titles())
 
     async def cog_unload(self):
-        if self.worker:
-            self.worker.cancel()
-            await asyncio.gather(self.worker, return_exceptions=True)
+        workers = [worker for worker in (self.worker, self.post_titles_worker) if worker is not None]
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         if self.store:
             self.store.close()
 
@@ -339,9 +348,37 @@ class Parser(commands.Cog):
             if not uri:
                 raise ArchiveError("The archive database is unavailable. MONGO_URI is unset.")
             if self.store is None:
-                self.store = ArchiveStore(uri)
+                loop = asyncio.get_running_loop()
+                self.store = ArchiveStore(
+                    uri, on_post_titles_changed=lambda: loop.call_soon_threadsafe(self.post_titles_changed.set),
+                )
             await self.db("check_schema")
             self.initialized = True
+
+    async def refresh_post_titles(self):
+        loop = asyncio.get_running_loop()
+        next_daily_refresh = loop.time() + POST_TITLE_REFRESH_INTERVAL
+        while True:
+            self.post_titles_changed.clear()
+            try:
+                await self.ensure_database()
+                designs = await self.db("website_designs")
+            except (ArchiveError, PyMongoError):
+                logger.warning("Could not refresh archive post titles", exc_info=True)
+                await asyncio.sleep(POST_TITLE_REFRESH_RETRY)
+                continue
+
+            self.post_titles = tuple(
+                (encode_post_id(design["post_id"]), design["title"], " ".join(design["title"].casefold().split()))
+                for design in designs
+            )
+            now = loop.time()
+            if now >= next_daily_refresh:
+                next_daily_refresh = now + POST_TITLE_REFRESH_INTERVAL
+            try:
+                await asyncio.wait_for(self.post_titles_changed.wait(), timeout=next_daily_refresh - now)
+            except TimeoutError:
+                pass
 
     async def fetch_thread(self, thread_id):
         try:
@@ -374,7 +411,7 @@ class Parser(commands.Cog):
         target = parse_crosspost(lines)
         if target is not None:
             if post_id is not None and (str(post_id) in measurements or str(post_id) in schematics):
-                raise ArchiveError(f"Post #{post_id} has manual overrides and cannot become a crosspost.")
+                raise ArchiveError(f"Post #{encode_post_id(post_id)} has manual overrides and cannot become a crosspost.")
             return ParsedPost(None, target)
         user_ids = {int(match[1]) for text in messages for match in MENTION_RE.finditer(text)}
         profiles = {}
@@ -1029,7 +1066,7 @@ class Parser(commands.Cog):
         design = await self.db("design", post_id)
         if (not identity or not design or identity["status"] != "deleted"
                 or not identity.get("former_thread_id") or not design.get("is_deleted")):
-            raise ArchiveError(f"Post #{post_id} has no deleted design to restore.")
+            raise ArchiveError(f"Post #{encode_post_id(post_id)} has no deleted design to restore.")
 
         channel_ids = design.get("channel_ids") or [design.get("channel_id")]
         source_channel_id = design.get("source_channel_id") or channel_ids[0]
@@ -1037,9 +1074,11 @@ class Parser(commands.Cog):
         source = guild.get_channel(int(source_channel_id)) if guild and source_channel_id else None
         owner = identity.get("guild_id") or design.get("guild_id")
         if owner != str(guild_id) and (owner is not None or source is None):
-            raise ArchiveError(f"Post #{post_id} was not found in this server.")
+            raise ArchiveError(f"Post #{encode_post_id(post_id)} was not found in this server.")
         if not identity.get("source_messages"):
-            raise ArchiveError(f"Post #{post_id} has no saved Discord text. Use /link_post with a replacement thread.")
+            raise ArchiveError(
+                f"Post #{encode_post_id(post_id)} has no saved Discord text. Use /link_post with a replacement thread."
+            )
 
         forum = forum or source
         if not archive_forum(forum) or forum.guild.id != guild_id:
@@ -1117,19 +1156,20 @@ class Parser(commands.Cog):
             await self.check_current(str(target.id))
             identity = await self.db("identity", post_id)
             if not identity:
-                raise ArchiveError(f"Post #{post_id} does not exist.")
+                raise ArchiveError(f"Post #{encode_post_id(post_id)} does not exist.")
             old_id = identity.get("thread_id") or identity.get("former_thread_id")
             if identity.get("guild_id") not in (None, str(target.guild.id)):
-                raise ArchiveError(f"Post #{post_id} belongs to a different server.")
+                raise ArchiveError(f"Post #{encode_post_id(post_id)} belongs to a different server.")
             if old_id and old_id != str(target.id):
                 await self.check_current(old_id)
                 if await self.fetch_thread(old_id):
                     raise ArchiveError("The original thread still exists. Use /move_post to move it.")
             existing = await self.db("identity_for_thread", target.id)
             if existing and existing["_id"] not in {post_id, replace_id}:
+                existing_id = encode_post_id(existing["_id"])
                 raise ArchiveError(
-                    f"The replacement already belongs to post #{existing['_id']}. "
-                    f"Specify replace_id {existing['_id']} to confirm that it is the same design."
+                    f"The replacement already belongs to post #{existing_id}. "
+                    f"Specify replace_id {existing_id} to confirm that it is the same design."
                 )
             if replace_id is not None and (not existing or existing["_id"] != replace_id or replace_id == post_id):
                 raise ArchiveError("replace_id must match the replacement thread's current post ID.")
@@ -1213,23 +1253,79 @@ class Parser(commands.Cog):
             return False
         return True
 
+    @app_commands.command(name="post", description="Share an archive post's website link in this channel")
+    @app_commands.describe(design="Enter a base-36 post ID or search by title")
+    @app_commands.guild_only()
+    async def post(self, interaction: discord.Interaction, design: str):
+        try:
+            post_id = decode_post_id(design)
+        except ValueError:
+            await interaction.response.send_message("Invalid post selection.", ephemeral=True)
+            return
+
+        try:
+            async with asyncio.timeout(2):
+                await self.ensure_database()
+                designs = await self.db("website_designs", post_id)
+        except (ArchiveError, PyMongoError, TimeoutError):
+            logger.warning("Could not look up archive post %s", post_id, exc_info=True)
+            await interaction.response.send_message("The archive lookup is temporarily unavailable.", ephemeral=True)
+            return
+
+        if not designs:
+            await interaction.response.send_message("Invalid post selection.", ephemeral=True)
+            return
+
+        title = discord.utils.escape_markdown(designs[0]["title"], ignore_links=False)
+        await interaction.response.send_message(
+            f"**{title}**\n<{post_website_url(post_id)}>", allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @post.autocomplete("design")
+    async def post_autocomplete(self, interaction: discord.Interaction, current: str):
+        query = " ".join(current.casefold().split())
+        if not query:
+            return []
+
+        terms = query.split()
+        matches = []
+        for post_id, title, title_key in self.post_titles:
+            if post_id == query:
+                rank = 0
+            elif post_id.startswith(query):
+                rank = 1
+            elif title_key == query:
+                rank = 2
+            elif all(term in title_key for term in terms):
+                rank = 3
+            else:
+                continue
+            matches.append((rank, title_key, post_id, title))
+
+        return [
+            app_commands.Choice(name=f"{post_id} | {title}"[:100], value=post_id)
+            for _, _, post_id, title in sorted(matches)[:25]
+        ]
+
     @app_commands.command(name="render_from_db", description="Post a Components V2 preview from the archive database")
-    @app_commands.describe(post_id="The decimal archive post ID")
+    @app_commands.describe(post_id="The base-36 archive post ID")
     @app_commands.guild_only()
     @app_commands.checks.has_any_role(*HIGHER_ROLES)
-    async def render_from_db(self, interaction: discord.Interaction, post_id: app_commands.Range[int, 1]):
+    async def render_from_db(self, interaction: discord.Interaction, post_id: str):
         await interaction.response.defer(ephemeral=True)
         posted = []
         try:
+            archive_id = decode_post_id(post_id)
+            display_id = encode_post_id(archive_id)
             channel = interaction.channel
             if not isinstance(channel, discord.abc.Messageable):
                 raise ArchiveError("Run this command in a channel or thread that can receive messages.")
             await self.ensure_database()
-            design = await self.db("design", post_id)
+            design = await self.db("design", archive_id)
             if not design or design.get("guild_id") not in (None, str(interaction.guild_id)):
-                raise ArchiveError(f"Post #{post_id} was not found in this server.")
+                raise ArchiveError(f"Post #{display_id} was not found in this server.")
             if not isinstance(design.get("post_data"), dict) or not design["post_data"]:
-                raise ArchiveError(f"Post #{post_id} has no design data to render.")
+                raise ArchiveError(f"Post #{display_id} has no design data to render.")
 
             manual_measurements = load_manual_measurements()
             views = rendered_post_views(design, manual_measurements=manual_measurements)
@@ -1255,32 +1351,34 @@ class Parser(commands.Cog):
                     remaining.append(message.jump_url)
                     logger.exception("Could not remove partial archive preview message %s", message.id)
             if remaining:
-                logger.error("Could not finish rendering post #%s", post_id, exc_info=error)
-                error = ArchiveError(f"Rendering post #{post_id} failed. A partial preview remains at {remaining[-1]}.")
+                logger.error("Could not finish rendering post #%s", display_id, exc_info=error)
+                error = ArchiveError(f"Rendering post #{display_id} failed. A partial preview remains at {remaining[-1]}.")
             await archive_error(interaction, error)
             return
-        await interaction.followup.send(f"Rendered post #{post_id}. {posted[0].jump_url}", ephemeral=True)
+        await interaction.followup.send(f"Rendered post #{display_id}. {posted[0].jump_url}", ephemeral=True)
 
     @app_commands.command(name="parse_post", description="Resync an archive post with the database")
-    @app_commands.describe(thread="A live archive thread", post_id="An existing archive post ID", thread_id="A Discord thread ID, including deleted crossposts")
+    @app_commands.describe(thread="A live archive thread", post_id="An existing base-36 archive post ID", thread_id="A Discord thread ID, including deleted crossposts")
     @app_commands.checks.has_any_role(*PARSE_ROLES)
     async def parse_post(self, interaction: discord.Interaction, thread: discord.Thread | None = None,
-                         post_id: app_commands.Range[int, 1] | None = None, thread_id: str | None = None):
+                         post_id: str | None = None, thread_id: str | None = None):
         await interaction.response.defer(ephemeral=True)
         try:
             if sum(argument is not None for argument in (thread, post_id, thread_id)) != 1:
                 raise ArchiveError("Provide one thread, post ID, or Discord thread ID.")
+            archive_id = decode_post_id(post_id) if post_id is not None else None
             if thread is not None and (not archive_thread(thread) or thread.guild.id != interaction.guild_id):
                 raise ArchiveError("This thread is outside this server's main archive.")
             if thread_id is not None and not re.fullmatch(r"[0-9]{15,21}", thread_id):
                 raise ArchiveError("Enter a Discord thread ID.")
             await self.ensure_database()
-            if post_id is not None:
-                identity = await self.db("identity", post_id)
+            if archive_id is not None:
+                identity = await self.db("identity", archive_id)
+                display_id = encode_post_id(archive_id)
                 if not identity or identity.get("guild_id") not in (None, str(interaction.guild_id)):
-                    raise ArchiveError(f"Post #{post_id} was not found in this server.")
+                    raise ArchiveError(f"Post #{display_id} was not found in this server.")
                 if identity["status"] in {"deleted", "niche"}:
-                    raise ArchiveError(f"Post #{post_id} is outside the live archive.")
+                    raise ArchiveError(f"Post #{display_id} is outside the live archive.")
                 thread_id = identity.get("thread_id")
             if thread is not None:
                 thread_id = str(thread.id)

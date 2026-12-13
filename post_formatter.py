@@ -13,6 +13,8 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
 
+from archive_ids import post_website_url
+
 
 ARTICLES = {"a", "an", "the"}
 VIDEO_SMALL_WORDS = ARTICLES | {
@@ -47,7 +49,6 @@ FIGURE_REFERENCE = re.compile(
     rf"(?:[ \t]*(?:[-–—&]|,[ \t]*(?:and\b)?|and\b)[ \t]*{FIGURE_NUMBER})*))\b",
     re.IGNORECASE,
 )
-BASE36_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 INLINE_URL = r'https?://(?:[^\s<>()\[\]"`\\]|\([^\s<>()\[\]"`\\]*\))+'
 INLINE_LINK_RE = re.compile(
     r"(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
@@ -469,12 +470,7 @@ def _website_url(design, post_id):
     if not re.fullmatch(r"[1-9]\d*", str(post_id)):
         raise ValueError("A website link requires a positive integer post ID.")
 
-    number = int(post_id)
-    encoded_id = ""
-    while number:
-        number, remainder = divmod(number, 36)
-        encoded_id = BASE36_DIGITS[remainder] + encoded_id
-    return f"https://tmcc.dev/designs/{encoded_id}/"
+    return post_website_url(int(post_id))
 
 
 def _text_display(markdown):
