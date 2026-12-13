@@ -252,6 +252,7 @@ def parse_error_text(error):
 class ParsedPost:
     data: dict | None
     original_thread_id: str | None = None
+    source_messages: tuple[str, ...] = ()
 
 
 class ParserErrorItem(discord.ui.Container):
@@ -393,7 +394,7 @@ class Parser(commands.Cog):
         if post_id is not None:
             merge_manual_measurements(post_id, data, measurements)
             merge_manual_schematics(post_id, data, schematics)
-        return ParsedPost(data)
+        return ParsedPost(data, source_messages=tuple(messages))
 
     @staticmethod
     def load_manual():
@@ -405,8 +406,8 @@ class Parser(commands.Cog):
         original = await self.fetch_thread(original_thread_id)
         if not archive_thread(original) or original.guild.id != guild_id:
             raise ArchiveError(f"Crosspost target {original_thread_id} is not a live main archive post.")
-        if await self.db("pending_move", original_thread_id):
-            raise ArchiveError("The original post is being moved.")
+        if await self.db("pending_replacement", original_thread_id):
+            raise ArchiveError("The original post is being moved or restored.")
         identity = await self.db("identity_for_thread", original_thread_id)
         document = await self.db("design", identity["_id"]) if identity else None
         if document and ("source_tags" in document or not index):
@@ -421,7 +422,8 @@ class Parser(commands.Cog):
         post_id, _ = await self.commit(original, candidate, post_id=identity["_id"] if identity else None)
         return post_id
 
-    async def commit(self, thread, candidate, *, post_id=None, operation=None, move_from=None, replace_id=None):
+    async def commit(self, thread, candidate, *, post_id=None, operation=None, move_from=None, replace_id=None,
+                     restore_from=None):
         thread_id = str(thread.id)
         forum_id = str(thread.parent_id)
         guild_id = str(thread.guild.id)
@@ -449,7 +451,8 @@ class Parser(commands.Cog):
                 "source_tags": tags, "slug": slugify(thread.name), "title": thread.name, "post_data": data,
                 "parsed_at": discord.utils.utcnow().isoformat(), "file_origin": f"{thread_id}.json",
             },
-            operation=operation, move_from=move_from, replace_id=replace_id,
+            source_messages=candidate.source_messages, operation=operation, move_from=move_from,
+            replace_id=replace_id, restore_from=restore_from,
         )
         return post_id, result
 
@@ -587,20 +590,31 @@ class Parser(commands.Cog):
     async def delete_thread(self, thread):
         if not archive_thread(thread):
             await thread.delete()
-            return []
+            return None, []
         await self.ensure_database()
         async with self.write_lock:
-            await self.check_current(str(thread.id))
-            identity = await self.db("identity_for_thread", thread.id)
-            aliases = await self.db("crossposts", identity["_id"]) if identity else []
-            operation = await self.db("begin_operation", "delete", str(thread.id))
-            await self.complete_delete(str(thread.id), operation)
-            return [alias["_id"] for alias in aliases]
+            thread_id = str(thread.id)
+            await self.check_current(thread_id)
+            identity = await self.db("identity_for_thread", thread_id)
+            post_id = identity["_id"] if identity else None
+            design = await self.db("design", post_id) if post_id is not None else None
+            aliases = await self.db("crossposts", post_id) if design else []
+            if design and "source_messages" not in identity:
+                messages = parsed_text(await self.history(thread))
+                if messages:
+                    await self.db("save_source_messages", post_id, thread_id, messages)
+            operation = await self.db("begin_operation", "delete", thread_id)
+            await self.complete_delete(thread_id, operation)
+            return post_id if design else None, [alias["_id"] for alias in aliases]
 
     async def complete_delete(self, thread_id, operation):
         thread = await self.fetch_thread(thread_id)
         if thread:
-            await thread.delete()
+            try:
+                await thread.delete()
+            except discord.NotFound as error:
+                if error.code != 10003:
+                    raise
         await self.db("remove_thread", thread_id, operation=operation)
 
     @commands.Cog.listener()
@@ -622,7 +636,7 @@ class Parser(commands.Cog):
         if deleted:
             await self.db("remove_thread", thread_id)
             return
-        if await self.db("pending_move", thread_id):
+        if await self.db("pending_replacement", thread_id):
             return
         identity = await self.db("identity_for_thread", thread_id)
         if identity and identity["status"] == "active":
@@ -743,7 +757,7 @@ class Parser(commands.Cog):
                 return None
             raise
 
-    async def crosspost_edits(self, post_id, old_thread_id, replacement):
+    async def crosspost_edits(self, post_id, old_thread_id, replacement, *, manual=None):
         edits = []
         for alias in await self.db("crossposts", post_id):
             thread = await self.fetch_thread(alias["_id"])
@@ -752,11 +766,23 @@ class Parser(commands.Cog):
                 continue
             starter = await self.starter(thread)
             if starter is None:
+                if manual is not None:
+                    manual.append(thread.id)
+                    continue
                 raise ArchiveError(f"The starter of crosspost {thread.jump_url} could not be read.")
-            target = parse_crosspost(starter.content.splitlines())
+            try:
+                target = parse_crosspost(starter.content.splitlines())
+            except ValueError:
+                if manual is None:
+                    raise
+                manual.append(thread.id)
+                continue
             if target == str(replacement.id):
                 continue
             if target != old_thread_id or starter.author.id != self.bot.user.id:
+                if manual is not None:
+                    manual.append(thread.id)
+                    continue
                 raise ArchiveError(
                     f"Crosspost {thread.jump_url} must have its link updated by its original author before this change can finish."
                 )
@@ -773,7 +799,12 @@ class Parser(commands.Cog):
             thread = await self.fetch_thread(edit["thread_id"])
             if thread is None:
                 continue
-            message = await thread.fetch_message(int(edit["message_id"]))
+            try:
+                message = await thread.fetch_message(int(edit["message_id"]))
+            except discord.NotFound as error:
+                if restore and error.code in {10003, 10008}:
+                    continue
+                raise
             if message.content == edit[before]:
                 await message.edit(content=edit[after], allowed_mentions=discord.AllowedMentions.none())
             elif message.content != edit[after] and not restore:
@@ -973,7 +1004,7 @@ class Parser(commands.Cog):
             )
             return True
         await self.apply_crosspost_edits(operation.get("edits", []), restore=True)
-        if operation.get("replacement_id") and operation["kind"] == "move":
+        if operation.get("replacement_id") and operation["kind"] in {"move", "restore"}:
             thread = await self.fetch_thread(operation["replacement_id"])
             if thread:
                 await thread.delete()
@@ -989,8 +1020,91 @@ class Parser(commands.Cog):
             raise
         except Exception as error:
             logger.exception("Archive operation %s needs recovery", operation_id)
-            raise ArchiveError("The archive move or link is still being checked. Check the bot logs before retrying.") from error
+            raise ArchiveError("The archive change is still being checked. Check the bot logs before retrying.") from error
         return False
+
+    async def restore_details(self, post_id, guild_id, forum=None):
+        await self.ensure_database()
+        identity = await self.db("identity", post_id)
+        design = await self.db("design", post_id)
+        if (not identity or not design or identity["status"] != "deleted"
+                or not identity.get("former_thread_id") or not design.get("is_deleted")):
+            raise ArchiveError(f"Post #{post_id} has no deleted design to restore.")
+
+        channel_ids = design.get("channel_ids") or [design.get("channel_id")]
+        source_channel_id = design.get("source_channel_id") or channel_ids[0]
+        guild = self.bot.get_guild(guild_id)
+        source = guild.get_channel(int(source_channel_id)) if guild and source_channel_id else None
+        owner = identity.get("guild_id") or design.get("guild_id")
+        if owner != str(guild_id) and (owner is not None or source is None):
+            raise ArchiveError(f"Post #{post_id} was not found in this server.")
+        if not identity.get("source_messages"):
+            raise ArchiveError(f"Post #{post_id} has no saved Discord text. Use /link_post with a replacement thread.")
+
+        forum = forum or source
+        if not archive_forum(forum) or forum.guild.id != guild_id:
+            raise ArchiveError("Choose a destination forum in this server's main archive.")
+        saved_tags = design.get("source_tags", design.get("tags", []))
+        tag_ids = {tag["id"] for tag in saved_tags}
+        tag_names = {tag["name"] for tag in saved_tags}
+        tags = [tag for tag in forum.available_tags if str(tag.id) in tag_ids or tag.name in tag_names][:5]
+        return identity, design, forum, tags
+
+    async def restore_post(self, post_id, guild_id, forum, *, tags=None):
+        async with self.write_lock:
+            forum = await self.bot.fetch_channel(forum.id)
+            identity, design, forum, saved_tags = await self.restore_details(post_id, guild_id, forum)
+            old_thread_id = identity["former_thread_id"]
+            await self.check_current(old_thread_id)
+            if tags is None:
+                tags = saved_tags
+            elif any(forum.get_tag(tag.id) is None for tag in tags):
+                raise ArchiveError("The destination forum's tags changed. Run /restore_post again to select tags.")
+            if forum.flags.require_tag and not tags:
+                raise ArchiveError("This forum requires at least one tag.")
+
+            messages = list(identity["source_messages"])
+            try:
+                candidate = await self.prepare(messages, post_id)
+            except ValueError as error:
+                raise ArchiveError(
+                    f"The saved Discord text could not be parsed. Use /link_post with a replacement thread.\n{error}"
+                ) from error
+            if candidate.original_thread_id:
+                raise ArchiveError("The saved Discord text is a crosspost. Use /link_post with a replacement thread.")
+            operation = await self.db("begin_operation", "restore", old_thread_id, stage="copying")
+            thread = None
+            recorded = False
+            commit_started = False
+            manual = []
+            try:
+                allowed = discord.AllowedMentions.none()
+                created = await forum.create_thread(
+                    name=design["title"], content=messages[0], applied_tags=tags, allowed_mentions=allowed,
+                    reason=f"Archive restore {operation}",
+                )
+                thread = created.thread
+                await self.db("update_operation", operation, replacement_id=str(thread.id))
+                recorded = True
+                for message in messages[1:]:
+                    await thread.send(message, allowed_mentions=allowed)
+                actual = parsed_text(await self.history(thread))
+                if actual != messages:
+                    raise ArchiveError("Discord did not return all of the restored post text.")
+                edits = await self.crosspost_edits(post_id, old_thread_id, thread, manual=manual)
+                await self.db("update_operation", operation, edits=edits)
+                await self.apply_crosspost_edits(edits)
+                commit_started = True
+                await self.commit(thread, candidate, post_id=post_id, operation=operation, restore_from=old_thread_id)
+            except Exception as error:
+                if commit_started and await self.write_committed(operation, error):
+                    return thread, manual
+                if thread and not recorded:
+                    await self.complete_delete(str(thread.id), operation)
+                else:
+                    await self.try_restore_operation(operation)
+                raise
+            return thread, manual
 
     async def relink(self, post_id, target, replace_id):
         if not archive_thread(target):
@@ -1043,7 +1157,7 @@ class Parser(commands.Cog):
             await self.sync_gateway_event(str(event.thread_id), deleted=True)
 
     async def sync_thread(self, thread, *, manual=None, operation=None):
-        if await self.db("pending_move", thread.id):
+        if await self.db("pending_replacement", thread.id):
             return None, "unchanged"
         post_id = await self.post_id_for(thread.id)
         candidate = await self.prepare(parsed_text(await self.history(thread)), post_id, manual=manual)
@@ -1061,7 +1175,7 @@ class Parser(commands.Cog):
 
     async def reconcile_thread(self, thread_id, *, manual=None, guild_id=None):
         async with self.write_lock:
-            if await self.db("pending_move", thread_id):
+            if await self.db("pending_replacement", thread_id):
                 return "unchanged"
             thread = await self.fetch_thread(thread_id)
             if thread is None:
@@ -1391,7 +1505,7 @@ class Parser(commands.Cog):
     async def recover(self, operation):
         kind = operation["kind"]
         thread_id = operation.get("thread_id")
-        if kind in {"move", "link"}:
+        if kind in {"move", "link", "restore"}:
             await self.restore_operation(operation)
         elif thread_id and (kind == "delete" or (kind == "create" and operation.get("stage") != "ready")):
             await self.complete_delete(thread_id, operation["_id"])

@@ -109,12 +109,13 @@ COMMANDS_LIST = '''
 ## Archiver commands:
 **/close_resolved**: Close all solved, rejected, archived, inactive or off-topic posts (excluding accepted posts)
 **/close_archived**: Close all open posts in the archive channels
-**/delete_post**: Send a delete request to archiver chat for another archiver to approve
+**/delete_post**: Request Discord thread deletion and retain the indexed archive design
 **/edit_post_title**: Send a title edit request to archiver chat for another archiver to approve
 **/track**: Make a post in #submission-tracker for the submission post you are in
 **/tracker_list**: Resend the submission tracker list, clearing the older one
 **/move_post**: Move an archive post to another forum while keeping its post ID
 **/link_post**: Restore an existing post ID to a replacement thread
+**/restore_post**: Recreate a deleted Discord thread from its saved text and restore its archive post
 **/render_from_db**: Preview a database post in the current channel
 **/rebuild_site**: Request a rebuild of the archive website
 **Edit** *(App command)*: Edit a message sent by the bot

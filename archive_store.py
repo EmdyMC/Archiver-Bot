@@ -137,10 +137,10 @@ class ArchiveStore:
             {"thread_id": thread_id}, {"replacement_id": thread_id, "stage": {"$ne": "committed"}},
         ]})
 
-    def pending_move(self, thread_id):
+    def pending_replacement(self, thread_id):
         thread_id = str(thread_id)
         return self.operations.find_one({
-            "kind": "move", "$or": [
+            "kind": {"$in": ["move", "restore"]}, "$or": [
                 {"thread_id": thread_id}, {"replacement_id": thread_id, "stage": {"$ne": "committed"}},
             ],
         })
@@ -166,18 +166,30 @@ class ArchiveStore:
         if former_thread_id:
             metadata["former_thread_id"] = former_thread_id
         else:
-            removed["former_thread_id"] = ""
+            removed.update(former_thread_id="", source_messages="")
         self.identities.update_one(
             {"_id": post_id}, {"$set": metadata, "$unset": removed},
             session=session,
         )
-        deleted = self.designs.delete_one({"post_id": post_id}, session=session).deleted_count
+        if former_thread_id:
+            deleted = self.designs.update_one(
+                {"post_id": post_id, "is_deleted": {"$ne": True}},
+                {"$set": {"is_deleted": True}, "$currentDate": {"deleted_at": True}},
+                session=session,
+            ).modified_count
+        else:
+            deleted = self.designs.delete_one({"post_id": post_id}, session=session).deleted_count
         if deleted:
             self.mark_dirty(post_id, session)
         return bool(deleted)
 
-    def save_design(self, post_id, document, *, operation=None, move_from=None, replace_id=None):
+    def save_design(self, post_id, document, *, source_messages=None, operation=None, move_from=None, replace_id=None,
+                    restore_from=None):
         def save(session):
+            if restore_from is not None and not self.identities.find_one(
+                {"_id": post_id, "status": "deleted", "former_thread_id": restore_from}, session=session,
+            ):
+                raise ArchiveError(f"Post #{post_id} has already been restored or relinked.")
             current = self.identity_for_thread(document["thread_id"], session)
             if current and current["_id"] != post_id:
                 if current["_id"] != replace_id:
@@ -194,7 +206,7 @@ class ArchiveStore:
 
             old = self.design(post_id, session)
             new = {
-                **document, "post_id": post_id,
+                **document, "post_id": post_id, "is_deleted": False,
                 **combined_metadata(document, self.crossposts(post_id, session)),
             }
             private_fields = {"_id", "parsed_at", "source_tags", "source_channel_id", "guild_id"}
@@ -204,12 +216,14 @@ class ArchiveStore:
             if old and not changed and "parsed_at" in old:
                 new["parsed_at"] = old["parsed_at"]
             self.designs.replace_one({"post_id": post_id}, new, upsert=True, session=session)
+            identity = {
+                "status": "active", "thread_id": document["thread_id"],
+                "guild_id": document["guild_id"], "channel_id": document["source_channel_id"],
+            }
+            if source_messages is not None:
+                identity["source_messages"] = source_messages
             self.identities.update_one(
-                {"_id": post_id},
-                {"$set": {
-                    "status": "active", "thread_id": document["thread_id"],
-                    "guild_id": document["guild_id"], "channel_id": document["source_channel_id"],
-                }, "$unset": {"former_thread_id": ""}},
+                {"_id": post_id}, {"$set": identity, "$unset": {"former_thread_id": ""}},
                 upsert=True, session=session,
             )
             if changed:
@@ -229,7 +243,8 @@ class ArchiveStore:
         def save(session):
             new_alias = alias.copy()
             post_id = new_alias["post_id"]
-            if not self.design(post_id, session):
+            original = self.design(post_id, session)
+            if not original or original.get("is_deleted"):
                 raise ArchiveError(f"Original post #{post_id} is missing from the archive index.")
             current = self.identity_for_thread(move_from or new_alias["_id"], session)
             if current:
@@ -254,6 +269,12 @@ class ArchiveStore:
             return "unchanged" if old == new_alias else ("updated" if old else "created")
 
         return self.transaction(save)
+
+    def save_source_messages(self, post_id, thread_id, messages):
+        self.identities.update_one(
+            {"_id": post_id, "thread_id": thread_id, "source_messages": {"$exists": False}},
+            {"$set": {"source_messages": messages}},
+        )
 
     def update_metadata(self, thread_id, *, title=None, slug=None, tags=None, operation=None):
         def save(session):

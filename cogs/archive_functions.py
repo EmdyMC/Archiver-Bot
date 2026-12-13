@@ -459,7 +459,7 @@ class DeleteThreadApprovalView(discord.ui.View):
         utility_cog = interaction.client.get_cog("Utility")
         try:
             target_post = await interaction.client.fetch_channel(self.target_post_id)
-            aliases = await interaction.client.get_cog("Parser").delete_thread(target_post)
+            post_id, aliases = await interaction.client.get_cog("Parser").delete_thread(target_post)
         except Exception as error:
             await archive_error(interaction, error)
             return
@@ -469,12 +469,17 @@ class DeleteThreadApprovalView(discord.ui.View):
             embed=discord.Embed(title="✅ Approved", description=f"Deleted {target_post.name} from {target_post.parent.jump_url}"),
             view=None,
         )
-        suffix = f" {len(aliases)} crosspost(s) need a new original link." if aliases else ""
-        await interaction.followup.send(f"Archive post deleted.{suffix}", ephemeral=True)
+        summary = "Discord thread deleted."
+        if post_id is not None:
+            summary += f" The archive kept post #{post_id}. Use `/restore_post` to recreate its thread."
+        if aliases:
+            summary += f" {len(aliases)} crosspost(s) still point to the deleted thread."
+        await interaction.followup.send(summary, ephemeral=True)
         links = "\n".join(f"https://discord.com/channels/{target_post.guild.id}/{alias}" for alias in aliases)
         await utility_cog.log(
             title="Thread deleted",
-            message=f"{target_post.name}\nRequested by: {self.requester.mention}\nApproved by: {interaction.user.mention}\n{links[:1200]}",
+            message=f"{target_post.name}\n{summary}\nRequested by: {self.requester.mention}\n"
+                    f"Approved by: {interaction.user.mention}\n{links[:1200]}",
         )
 
     async def reject_callback(self, interaction: discord.Interaction):
@@ -639,7 +644,7 @@ class ArchiveFunctions(commands.Cog):
             await interaction.response.send_message(content=f"Do you want to append to **{last_thread.name}** or a different thread?", view=prompt, ephemeral=True)
 
     # Delete post
-    @app_commands.command(name="delete_post", description="remove a post from the archive")
+    @app_commands.command(name="delete_post", description="Request Discord thread deletion and retain the indexed design")
     @app_commands.describe(thread="Post")
     @app_commands.checks.has_any_role(*HIGHER_ROLES)
     async def delete_post(self, interaction: discord.Interaction, thread: discord.Thread):
@@ -737,6 +742,42 @@ class ArchiveFunctions(commands.Cog):
         await interaction.client.get_cog("Utility").log(
             title="Archive post linked", message=f"Post #{post_id}: {thread.jump_url} by {interaction.user.mention}",
         )
+
+    @app_commands.command(name="restore_post", description="Recreate a deleted archive post from its saved Discord text")
+    @app_commands.guild_only()
+    @app_commands.describe(post_id="The original archive ID", new_channel="Use a different archive forum")
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def restore_post(self, interaction: discord.Interaction, post_id: app_commands.Range[int, 1],
+                           new_channel: discord.ForumChannel | None = None):
+        await interaction.response.defer(ephemeral=True)
+        parser = interaction.client.get_cog("Parser")
+
+        async def restore(selected_interaction, tags=None):
+            thread, manual = await parser.restore_post(post_id, interaction.guild_id, forum, tags=tags)
+            summary = f"Restored post #{post_id} to {thread.jump_url}."
+            if manual:
+                summary += f" {len(manual)} crosspost(s) need a manual link update."
+            await selected_interaction.followup.send(summary, ephemeral=True)
+            try:
+                links = "\n".join(f"https://discord.com/channels/{interaction.guild_id}/{thread_id}" for thread_id in manual)
+                await selected_interaction.client.get_cog("Utility").log(
+                    title="Archive post restored",
+                    message=f"{summary}\nBy: {selected_interaction.user.mention}\n{links[:1200]}",
+                )
+            except discord.HTTPException:
+                logger.exception("Restore audit message failed for thread %s", thread.id)
+
+        try:
+            _, _, forum, tags = await parser.restore_details(post_id, interaction.guild_id, new_channel)
+            if forum.flags.require_tag and not tags:
+                await interaction.followup.send(
+                    f"Choose a tag to restore post #{post_id} in {forum.mention}.", ephemeral=True,
+                    view=TagSelectView(forum.available_tags, on_confirm=restore, require_tag=True),
+                )
+            else:
+                await restore(interaction)
+        except Exception as error:
+            await archive_error(interaction, error)
 
     # Grant role command
     @app_commands.command(name="grant_role", description="Bestow the archived designer or submitter role on someone")
