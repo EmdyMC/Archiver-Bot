@@ -451,13 +451,13 @@ def _post_sections(design, post_id, images_first):
         sections.append(("Image gallery", galleries))
 
     buttons = []
+    if website_url:
+        buttons.append(_link_button("Website Link", website_url))
     schematics = _file_nodes(files.get("schematics", []))
     viewer_urls = (_schematic_viewer_url(node) for node in schematics)
     viewer_url = next((url for url in viewer_urls if url), None)
     if viewer_url and len(viewer_url) <= LINK_BUTTON_URL_LIMIT:
         buttons.append(_link_button("View Schematic", viewer_url))
-    if website_url:
-        buttons.append(_link_button("Website Link", website_url))
     if buttons:
         if not sections:
             sections.append(("Links", []))
