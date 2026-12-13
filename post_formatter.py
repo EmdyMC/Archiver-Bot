@@ -526,7 +526,7 @@ def _post_sections(design, post_id, top_message_url=None):
         buttons.append(_link_button("View Schematic", viewer_url))
     if buttons or top_message_url:
         # Reserve space before Discord gives us the first message's URL.
-        buttons.append(_link_button("Jump to top", top_message_url))
+        buttons.append(_link_button("Jump to Top", top_message_url))
         if not sections:
             sections.append(("Links", []))
         sections[-1][1].append([{"type": ACTION_ROW, "components": buttons}])
@@ -673,7 +673,7 @@ def _main():
     cli.add_argument("--design", help="Decimal post ID, slug, or Discord thread ID for a record in an export")
     cli.add_argument("--post-id", type=int, help="Decimal post ID for a bare post_data object")
     cli.add_argument("--plan", action="store_true", help="Print the Discord Components V2 message plan as JSON")
-    cli.add_argument("--top-message-url", help="Include a Jump to top button in the message plan")
+    cli.add_argument("--top-message-url", help="Include a Jump to Top button in the message plan")
     args = cli.parse_args()
 
     try:
