@@ -32,6 +32,7 @@ from archive_ids import decode_post_id, encode_post_id, post_website_url
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES, MENTION_RE, HIGHER_ROLES, PARSE_ROLES, MAIN_ARCHIVE_CATEGORIES
 from post_formatter import ACTION_ROW, BUTTON, MEDIA_GALLERY, SEPARATOR, TEXT_DISPLAY, plan_post
+from post_title_search import PostTitleSearch
 
 logger = logging.getLogger(__name__)
 
@@ -319,7 +320,7 @@ class Parser(commands.Cog):
         self.active_resyncs = 0
         self.gateway_retries = {}
         self.worker = None
-        self.post_titles: tuple[tuple[str, str, str], ...] = ()
+        self.post_titles = PostTitleSearch()
         self.post_titles_changed = asyncio.Event()
         self.post_titles_worker = None
 
@@ -368,10 +369,7 @@ class Parser(commands.Cog):
                 await asyncio.sleep(POST_TITLE_REFRESH_RETRY)
                 continue
 
-            self.post_titles = tuple(
-                (encode_post_id(design["post_id"]), design["title"], " ".join(design["title"].casefold().split()))
-                for design in designs
-            )
+            self.post_titles = await asyncio.to_thread(PostTitleSearch, designs)
             now = loop.time()
             if now >= next_daily_refresh:
                 next_daily_refresh = now + POST_TITLE_REFRESH_INTERVAL
@@ -1299,28 +1297,9 @@ class Parser(commands.Cog):
 
     @find.autocomplete("design")
     async def find_autocomplete(self, interaction: discord.Interaction, current: str):
-        query = " ".join(current.casefold().split())
-        if not query:
-            return []
-
-        terms = query.split()
-        matches = []
-        for post_id, title, title_key in self.post_titles:
-            if post_id == query:
-                rank = 0
-            elif post_id.startswith(query):
-                rank = 1
-            elif title_key == query:
-                rank = 2
-            elif all(term in title_key for term in terms):
-                rank = 3
-            else:
-                continue
-            matches.append((rank, title_key, post_id, title))
-
         return [
             app_commands.Choice(name=f"{post_id} | {title}"[:100], value=post_id)
-            for _, _, post_id, title in sorted(matches)[:25]
+            for post_id, title in self.post_titles.search(current)
         ]
 
     @app_commands.command(name="render_from_db", description="Post a Components V2 preview from the archive database")
