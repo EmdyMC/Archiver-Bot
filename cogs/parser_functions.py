@@ -375,8 +375,17 @@ class Parser(commands.Cog):
             now = loop.time()
             if now >= next_daily_refresh:
                 next_daily_refresh = now + POST_TITLE_REFRESH_INTERVAL
+                utility = self.bot.get_cog("Utility")
+                if utility is not None:
+                    try:
+                        await utility.log(
+                            title="Daily archive title cache refreshed",
+                            message=f"Cached {len(self.post_titles):,} post titles for `/find`.",
+                        )
+                    except (discord.HTTPException, aiohttp.ClientError, TimeoutError):
+                        logger.warning("Could not send the daily archive title cache log", exc_info=True)
             try:
-                await asyncio.wait_for(self.post_titles_changed.wait(), timeout=next_daily_refresh - now)
+                await asyncio.wait_for(self.post_titles_changed.wait(), timeout=next_daily_refresh - loop.time())
             except TimeoutError:
                 pass
 
