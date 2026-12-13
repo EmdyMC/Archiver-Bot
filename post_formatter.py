@@ -447,7 +447,7 @@ def _post_sections(design, post_id, images_first):
             [_media_gallery(images[start:start + MEDIA_GALLERY_LIMIT])]
             for start in range(1, len(images), MEDIA_GALLERY_LIMIT)
         ]
-        galleries[0].insert(0, {"type": SEPARATOR, "divider": True, "spacing": 1})
+        galleries[0].insert(0, {"type": SEPARATOR, "divider": True, "spacing": 2})
         sections.append(("Image gallery", galleries))
 
     buttons = []
