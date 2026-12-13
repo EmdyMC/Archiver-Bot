@@ -291,7 +291,7 @@ def _file_link(node, fallback, *, include_view=False):
         note = label[1]
     link = _link(note or fallback, _file_url(node["url"]))
     if include_view and (viewer_url := _schematic_viewer_url(node)):
-        link += f" \\[{_link('View', viewer_url)}\\]"
+        link += f" [`[View]`](<{viewer_url}>)"
     return link
 
 
