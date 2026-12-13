@@ -30,7 +30,7 @@ from links import DISCORD_URL_RE, DiscordTarget, discord_target, iter_discord_li
 from MessageDict import DiscordLink
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES, MENTION_RE, HIGHER_ROLES, PARSE_ROLES, MAIN_ARCHIVE_CATEGORIES
-from post_formatter import MEDIA_GALLERY, TEXT_DISPLAY, plan_post
+from post_formatter import ACTION_ROW, BUTTON, MEDIA_GALLERY, SEPARATOR, TEXT_DISPLAY, plan_post
 
 logger = logging.getLogger(__name__)
 
@@ -195,20 +195,30 @@ def split_post_messages(*parts):
     return [message for message in messages if message.strip()]
 
 
+def _rendered_post_component(component):
+    component_type = component["type"]
+    if component_type == TEXT_DISPLAY:
+        return discord.ui.TextDisplay(component["content"])
+    if component_type == BUTTON:
+        return discord.ui.Button(label=component["label"], url=component["url"], style=discord.ButtonStyle.link)
+    if component_type == ACTION_ROW:
+        return discord.ui.ActionRow(*(_rendered_post_component(child) for child in component["components"]))
+    if component_type == MEDIA_GALLERY:
+        gallery = discord.ui.MediaGallery()
+        for item in component["items"]:
+            gallery.add_item(media=item["media"]["url"])
+        return gallery
+    if component_type == SEPARATOR:
+        return discord.ui.Separator(visible=component["divider"], spacing=discord.SeparatorSpacing(component["spacing"]))
+    raise ArchiveError(f"Unsupported render component type {component_type}.")
+
+
 def rendered_post_views(design):
     views = []
     for message in plan_post(design)["messages"]:
         view = discord.ui.LayoutView()
         for component in message["components"]:
-            if component["type"] == TEXT_DISPLAY:
-                view.add_item(discord.ui.TextDisplay(component["content"]))
-            elif component["type"] == MEDIA_GALLERY:
-                gallery = discord.ui.MediaGallery()
-                for item in component["items"]:
-                    gallery.add_item(media=item["media"]["url"])
-                view.add_item(gallery)
-            else:
-                raise ArchiveError(f"Unsupported render component type {component['type']}.")
+            view.add_item(_rendered_post_component(component))
         views.append(view)
     return views
 

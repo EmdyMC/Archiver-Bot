@@ -10,7 +10,7 @@ import argparse
 import json
 import re
 from decimal import Decimal, ROUND_HALF_UP
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import unquote_plus, urlencode, urlsplit
 
 
 ARTICLES = {"a", "an", "the"}
@@ -25,11 +25,17 @@ ALTERNATE_INTERVALS = {
 VERSION_RANGE = r"\d+(?:\.\d+)+(?:-\d+(?:\.\d+)+|\+)?"
 MEDIA_TRACKING_KEYS = {"si", "feature", "vd_source", "spm_id_from"}
 COMPONENTS_V2 = 1 << 15
+ACTION_ROW = 1
+BUTTON = 2
 TEXT_DISPLAY = 10
 MEDIA_GALLERY = 12
+SEPARATOR = 14
+LINK_BUTTON_STYLE = 5
 TEXT_DISPLAY_LIMIT = 4_000
 COMPONENT_LIMIT = 40
+MEDIA_GALLERY_LIMIT = 10
 DISCORD_CDN_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
+VIEWABLE_SCHEMATICS = (".litematic", ".schem", ".schematic", ".nbt", ".mcstructure")
 FIGURE_REFERENCE = re.compile(r"\bfigures?\s+[1-9]\d*\b", re.IGNORECASE)
 BASE36_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -283,20 +289,29 @@ def _file_tree(nodes, depth):
     for index, node in enumerate(nodes, start=1):
         if node["type"] == "folder":
             name = node["name"].rstrip(":")
-            yield f"{indent}- {name}:"
+            yield f"{indent}- {name}:", None
             yield from _file_tree(node["children"], depth + 1)
         else:
             link = _file_link(node, node.get("name") or f"File {index}")
-            yield f"{indent}- {link}"
+            yield f"{indent}- {link}", node
 
 
-def _first_image(nodes):
+def _file_nodes(nodes):
     for node in nodes:
-        if node["type"] == "file":
-            return _file_url(node["url"])
-        if url := _first_image(node["children"]):
-            return url
-    return None
+        if node["type"] == "folder":
+            yield from _file_nodes(node["children"])
+        else:
+            yield node
+
+
+def _labeled_images(nodes):
+    for node in nodes:
+        if node["type"] == "folder":
+            children = list(_labeled_images(node["children"]))
+            if children:
+                yield {**node, "children": children}
+        elif node.get("note", "").strip():
+            yield node
 
 
 def _file_group(nodes, singular, plural):
@@ -305,22 +320,46 @@ def _file_group(nodes, singular, plural):
     if len(nodes) == 1 and nodes[0]["type"] == "file":
         node = nodes[0]
         link = _file_link(node, singular)
-        return [f"- {singular}: {link}" if node.get("note") else f"- {link}"]
-    return [f"- {plural}:", *_file_tree(nodes, depth=1)]
+        line = f"- {singular}: {link}" if node.get("note") else f"- {link}"
+        return [(line, node)]
+    return [(f"- {plural}:", None), *_file_tree(nodes, depth=1)]
 
 
 def _files(files, website_url, images_first):
-    images = _file_group(files.get("images", []), "Image", "Images")
-    has_folder = any(node["type"] == "folder" for nodes in files.values() for node in nodes)
-    if website_url and has_folder:
-        downloads = [f"- {_link('Open File Browser', website_url + '?modal=file-browser')}"]
+    schematics = files.get("schematics", [])
+    worlds = files.get("world_downloads", [])
+    image_nodes = files.get("images", [])
+    images = _file_group(list(_labeled_images(image_nodes)), "Image", "Images")
+    viewer_file = next((
+        file for file in _file_nodes(schematics)
+        if urlsplit(_file_url(file["url"])).path.lower().endswith(VIEWABLE_SCHEMATICS)
+    ), None)
+    viewer_link = ""
+    if viewer_file:
+        viewer_url = "https://viewer.tmcc.dev/?" + urlencode({"url": _file_url(viewer_file["url"])})
+        viewer_link = f" \\[{_link('View', viewer_url)}\\]"
+
+    schematic_folders = any(node["type"] == "folder" for node in schematics)
+    world_folders = any(node["type"] == "folder" for node in worlds)
+    image_folders = any(node["type"] == "folder" for node in image_nodes)
+    browser_url = website_url + "?modal=file-browser" if website_url else None
+    if browser_url and (schematic_folders or (image_folders and schematics and not world_folders)):
+        downloads = [(f"- {_link('Schematics', browser_url)}", None)]
+        first_file = viewer_file or next(_file_nodes(schematics), None)
+        if first_file:
+            downloads.append((f"  - {_file_link(first_file, 'Download schematic')}", first_file))
     else:
-        downloads = _file_group(files.get("schematics", []), "Schematic", "Schematics")
-        downloads += _file_group(files.get("world_downloads", []), "World Download", "World Downloads")
-    return images + downloads if images_first else downloads + images
+        downloads = _file_group(schematics, "Schematic", "Schematics")
+    if browser_url and (world_folders or (image_folders and worlds and not schematics)):
+        downloads.append((f"- {_link('World Downloads', browser_url)}", None))
+    else:
+        downloads.extend(_file_group(worlds, "World Download", "World Downloads"))
+
+    entries = images + downloads if images_first else downloads + images
+    return [line + viewer_link if node is viewer_file else line for line, node in entries]
 
 
-def _sections(post, website_url, images_first):
+def _sections(post, file_rows):
     instructions = post.get("instructions") or {}
     candidates = [
         ("Designers", _contributors(post.get("designers", []))),
@@ -334,7 +373,7 @@ def _sections(post, website_url, images_first):
             )
             for video in post.get("video_links", [])
         ]),
-        ("Files", _files(post.get("files", {}), website_url, images_first)),
+        ("Files", file_rows),
         ("Description", _text_lines(post.get("description", []))),
         ("Positives", _text_lines(post.get("positives", []))),
         ("Negatives", _text_lines(post.get("negatives", []))),
@@ -342,10 +381,15 @@ def _sections(post, website_url, images_first):
         ("Instructions", [
             *_subsection("Notes", _text_lines(instructions.get("notes", []))),
             *_subsection("Build", _text_lines(instructions.get("build", []))),
-            *_subsection("How to use", _text_lines(instructions.get("usage", []), usage=True)),
+            *_subsection("Usage", _text_lines(instructions.get("usage", []), usage=True)),
         ]),
     ]
-    return {title: "\n".join([f"## {title}", *lines]) for title, lines in candidates if lines}
+    sections = []
+    for title, lines in candidates:
+        if lines:
+            markdown = "\n".join([f"## {title}", *lines])
+            sections.append((title, [[_text_display(markdown)]]))
+    return sections
 
 
 def _website_url(design, post_id):
@@ -367,38 +411,74 @@ def _website_url(design, post_id):
     return f"https://tmcc.dev/designs/{encoded_id}/"
 
 
+def _text_display(markdown):
+    return {"type": TEXT_DISPLAY, "content": markdown}
+
+
+def _media_gallery(urls):
+    return {"type": MEDIA_GALLERY, "items": [{"media": {"url": url}} for url in urls]}
+
+
+def _link_button(label, url):
+    return {"type": BUTTON, "style": LINK_BUTTON_STYLE, "label": label, "url": url}
+
+
 def _post_sections(design, post_id, images_first):
     post = design.get("post_data", design)
     website_url = _website_url(design, post_id)
-    first_image = _first_image(post.get("files", {}).get("images", []))
-    sections = [
-        (title, [(markdown, first_image if title == "Files" else None)])
-        for title, markdown in _sections(post, website_url, images_first).items()
-    ]
+    files = post.get("files", {})
+    images = [_file_url(node["url"]) for node in _file_nodes(files.get("images", []))]
+    sections = []
+    if images:
+        sections.append(("Post image", [[_media_gallery(images[:1])]]))
+
+    file_rows = _files(files, website_url, images_first)
+    sections.extend(_sections(post, file_rows))
 
     figures = sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
-    figure_blocks = []
+    figure_groups = []
     for index, figure in enumerate(figures):
         url = _file_url(figure["url"])
         label = f"*Figure {figure['figure_number']}.*"
         markdown = f"- {_link(label, url)}"
         if index == 0:
             markdown = "## Figures\n" + markdown
-        figure_blocks.append((markdown, url))
-    if figure_blocks:
-        sections.append(("Figures", figure_blocks))
+        figure_groups.append([_text_display(markdown), _media_gallery([url])])
+    if figure_groups:
+        sections.append(("Figures", figure_groups))
+
+    if len(images) > 1:
+        galleries = [
+            [_media_gallery(images[start:start + MEDIA_GALLERY_LIMIT])]
+            for start in range(1, len(images), MEDIA_GALLERY_LIMIT)
+        ]
+        galleries[0].insert(0, {"type": SEPARATOR, "divider": True, "spacing": 1})
+        sections.append(("Image gallery", galleries))
 
     if website_url:
         if not sections:
             sections.append(("Website Link", []))
-        sections[-1][1].append((f"-# [Website Link]({website_url})", None))
+        sections[-1][1].append([{"type": ACTION_ROW, "components": [_link_button("Website Link", website_url)]}])
     return sections
+
+
+def _walk_components(components):
+    for component in components:
+        yield component
+        yield from _walk_components(component.get("components", []))
+
+
+def _component_markdown(components):
+    return "\n".join(
+        component["content"] for component in _walk_components(components)
+        if component["type"] == TEXT_DISPLAY
+    )
 
 
 def format_post(design, *, post_id=None, images_first=False):
     """Return the continuous Markdown preview in section order."""
     sections = _post_sections(design, post_id, images_first)
-    return "\n".join(markdown for _, blocks in sections for markdown, _ in blocks)
+    return _component_markdown(component for _, groups in sections for group in groups for component in group)
 
 
 def format_crosslink(original_post, image):
@@ -454,16 +534,24 @@ def _split_section(title, section, max_length):
     return parts
 
 
+def _within_component_limits(components, max_length):
+    nested = list(_walk_components(components))
+    return len(nested) <= COMPONENT_LIMIT and sum(
+        _message_length(c["content"]) for c in nested if c["type"] == TEXT_DISPLAY
+    ) <= max_length
+
+
 def _pack_components(groups, max_length):
     components = []
     for group in groups:
         if components and components[-1]["type"] == group[0]["type"] == TEXT_DISPLAY:
             joined = components[-1]["content"] + "\n" + group[0]["content"]
-            combined = [*components[:-1], {"type": TEXT_DISPLAY, "content": joined}, *group[1:]]
+            combined = [*components[:-1], _text_display(joined), *group[1:]]
         else:
             combined = components + group
-        text_length = sum(_message_length(c["content"]) for c in combined if c["type"] == TEXT_DISPLAY)
-        if text_length > max_length or len(combined) > COMPONENT_LIMIT:
+        if not _within_component_limits(combined, max_length):
+            if not _within_component_limits(group, max_length):
+                raise ValueError("A rendered block exceeds Discord's message component or text limits.")
             yield components
             components = group
         else:
@@ -472,15 +560,17 @@ def _pack_components(groups, max_length):
         yield components
 
 
-def _section_components(title, blocks, max_length):
-    groups = []
-    for markdown, media_url in blocks:
-        parts = _split_section(title, markdown, max_length)
-        groups.extend([{"type": TEXT_DISPLAY, "content": part}] for part in parts)
-        if media_url:
-            groups[-1].append({"type": MEDIA_GALLERY, "items": [{"media": {"url": media_url}}]})
+def _section_components(title, groups, max_length):
+    parts = []
+    for group in groups:
+        first = group[0]
+        if first["type"] != TEXT_DISPLAY:
+            parts.append(group)
+            continue
+        parts.extend([_text_display(part)] for part in _split_section(title, first["content"], max_length))
+        parts[-1].extend(group[1:])
     # Keep the whole section together when it fits in a single message.
-    yield from _pack_components(groups, max_length)
+    yield from _pack_components(parts, max_length)
 
 
 def plan_post(design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, images_first=False):
@@ -497,7 +587,7 @@ def plan_post(design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, images_fir
     previews = []
     for components in _pack_components(section_groups, max_length):
         messages.append({"flags": COMPONENTS_V2, "allowed_mentions": {"parse": []}, "components": components})
-        previews.append("\n".join(c["content"] for c in components if c["type"] == TEXT_DISPLAY))
+        previews.append(_component_markdown(components))
     if not messages:
         raise ValueError("The record has no Discord post content.")
     return {"starter": previews[0], "replies": previews[1:], "messages": messages, "max_length": max_length}
