@@ -7,7 +7,7 @@ from pymongo.read_concern import ReadConcern
 from pymongo.read_preferences import ReadPreference
 from pymongo.write_concern import WriteConcern
 
-from archive_ids import encode_post_id
+from archive_ids import MAX_ARCHIVE_ID, encode_post_id
 from constants import COLLECTION_NAME, DATABASE_NAME
 
 
@@ -92,13 +92,47 @@ class ArchiveStore:
         return self.designs.find_one({"post_id": post_id}, session=session)
 
     def website_designs(self, post_id=None):
+        with timeout(1.5):
+            return self._find_website_designs(
+                {"post_id": post_id if post_id is not None else {"$gt": 0}},
+                {"_id": 0, "post_id": 1, "title": 1},
+            )
+
+    def _find_website_designs(self, match, projection):
         criteria = {
-            "post_id": post_id if post_id is not None else {"$gt": 0},
+            **match,
             "is_deleted": {"$ne": True},
             "title": {"$type": "string", "$ne": ""},
         }
+        return list(self.designs.find(criteria, projection))
+
+    def website_post_ids_for_threads(self, thread_ids):
+        discord_ids = {str(thread_id): thread_id for thread_id in thread_ids}
         with timeout(1.5):
-            return list(self.designs.find(criteria, {"_id": 0, "post_id": 1, "title": 1}))
+            aliases = {
+                row["_id"]: row["post_id"]
+                for row in self.aliases.find(
+                    {"_id": {"$in": list(discord_ids)}, "post_id": {"$type": ["int", "long"], "$gt": 0}},
+                    {"post_id": 1},
+                )
+            }
+            designs = self._find_website_designs(
+                {"$or": [
+                    {"thread_id": {"$in": list(discord_ids)}},
+                    {"post_id": {"$in": list(aliases.values())}},
+                ]},
+                {"_id": 0, "thread_id": 1, "post_id": 1},
+            )
+        direct = {
+            row["thread_id"]: post_id for row in designs
+            if isinstance(post_id := row.get("post_id"), int)
+            and not isinstance(post_id, bool) and 1 <= post_id <= MAX_ARCHIVE_ID
+        }
+        published = set(direct.values())
+        return {
+            discord_id: post_id for thread_id, discord_id in discord_ids.items()
+            if (post_id := aliases.get(thread_id, direct.get(thread_id))) in published
+        }
 
     def alias(self, thread_id, session=None):
         return self.aliases.find_one({"_id": str(thread_id)}, session=session)
