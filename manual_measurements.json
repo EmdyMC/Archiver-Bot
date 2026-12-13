@@ -615,6 +615,7 @@
           },
           "conditions": "",
           "amount": 11000,
+          "archived_amount": 11000,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5855,6 +5856,7 @@
           },
           "conditions": "",
           "amount": 74890.45,
+          "archived_amount": 74890,
           "interval": "h",
           "note": "",
           "variants": []

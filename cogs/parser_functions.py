@@ -213,9 +213,10 @@ def _rendered_post_component(component):
     raise ArchiveError(f"Unsupported render component type {component_type}.")
 
 
-def rendered_post_views(design, *, top_message_url=None):
+def rendered_post_views(design, *, top_message_url=None, manual_measurements=None):
     views = []
-    for message in plan_post(design, top_message_url=top_message_url)["messages"]:
+    plan = plan_post(design, top_message_url=top_message_url, manual_measurements=manual_measurements)
+    for message in plan["messages"]:
         view = discord.ui.LayoutView()
         for component in message["components"]:
             view.add_item(_rendered_post_component(component))
@@ -1116,11 +1117,14 @@ class Parser(commands.Cog):
             if not isinstance(design.get("post_data"), dict) or not design["post_data"]:
                 raise ArchiveError(f"Post #{post_id} has no design data to render.")
 
-            views = rendered_post_views(design)
+            manual_measurements = load_manual_measurements()
+            views = rendered_post_views(design, manual_measurements=manual_measurements)
             allowed_mentions = discord.AllowedMentions.none()
             top_message = await channel.send(view=views[0], allowed_mentions=allowed_mentions)
             posted.append(top_message)
-            footer_view = rendered_post_views(design, top_message_url=top_message.jump_url)[-1]
+            footer_view = rendered_post_views(
+                design, top_message_url=top_message.jump_url, manual_measurements=manual_measurements,
+            )[-1]
             if len(views) == 1:
                 await top_message.edit(view=footer_view, allowed_mentions=allowed_mentions)
             else:

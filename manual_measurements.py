@@ -51,7 +51,7 @@ def _valid_version(value: object) -> bool:
 
 
 def _valid_rate(row: object) -> bool:
-    if not isinstance(row, dict) or row.keys() != RATE_FIELDS:
+    if not isinstance(row, dict) or row.keys() - {"archived_amount"} != RATE_FIELDS:
         return False
     items = row["items"]
     return (
@@ -60,6 +60,7 @@ def _valid_rate(row: object) -> bool:
         and all(isinstance(row[key], str) for key in ("conditions", "note", "interval"))
         and re.fullmatch(r"[\w.+-]+(?:/[\w.+-]+)*", row["interval"]) is not None
         and _is_measurement(row["amount"])
+        and ("archived_amount" not in row or _is_measurement(row["archived_amount"]))
         and isinstance(items, dict)
         and items.keys() == {"type", "names"}
         and items["type"] in ("concurrent", "exclusive")
@@ -288,8 +289,12 @@ def merge_manual_measurements(post_id: str, post_data: dict, entries: dict[str, 
             rates = post_data["rates"].copy()
             measurement = entry["rates"]
             for key in ("drops", "consumption"):
+                rows = [
+                    {field: value for field, value in row.items() if field in RATE_FIELDS}
+                    for row in measurement.get(key, [])
+                ]
                 rates[key] = _merge_rows(
-                    rates[key], measurement.get(key, []), _rate_key, "amount", f"rates.{key}"
+                    rates[key], rows, _rate_key, "amount", f"rates.{key}"
                 )
             rates["notes"] = _merge_notes(rates["notes"], measurement.get("notes", []))
             patched["rates"] = rates
