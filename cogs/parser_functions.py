@@ -1254,9 +1254,9 @@ class Parser(commands.Cog):
         return True
 
     @app_commands.command(name="post", description="Share an archive post's website link in this channel")
-    @app_commands.describe(design="Enter a base-36 post ID or search by title")
+    @app_commands.describe(design="Enter a base-36 post ID or search by title", ping_user="Member to ping with the link")
     @app_commands.guild_only()
-    async def post(self, interaction: discord.Interaction, design: str):
+    async def post(self, interaction: discord.Interaction, design: str, ping_user: discord.Member | None = None):
         try:
             post_id = decode_post_id(design)
         except ValueError:
@@ -1276,7 +1276,15 @@ class Parser(commands.Cog):
             await interaction.response.send_message("Invalid post selection.", ephemeral=True)
             return
 
-        await interaction.response.send_message(post_website_url(post_id))
+        url = post_website_url(post_id)
+        if ping_user is None:
+            await interaction.response.send_message(url)
+            return
+
+        await interaction.response.send_message(
+            f"{url} {ping_user.mention}",
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ping_user], replied_user=False),
+        )
 
     @post.autocomplete("design")
     async def post_autocomplete(self, interaction: discord.Interaction, current: str):
