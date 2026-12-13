@@ -1089,11 +1089,13 @@ class Parser(commands.Cog):
         tags = [tag for tag in forum.available_tags if str(tag.id) in tag_ids or tag.name in tag_names][:5]
         return identity, design, forum, tags
 
-    async def restore_post(self, post_id, guild_id, forum, *, tags=None):
+    async def restore_post(self, post_id, guild_id, forum, *, tags=None, expected_former_thread_id=None):
         async with self.write_lock:
             forum = await self.bot.fetch_channel(forum.id)
             identity, design, forum, saved_tags = await self.restore_details(post_id, guild_id, forum)
             old_thread_id = identity["former_thread_id"]
+            if expected_former_thread_id is not None and old_thread_id != expected_former_thread_id:
+                raise ArchiveError("This request is for an earlier deletion. Run /restore_post again.")
             await self.check_current(old_thread_id)
             if tags is None:
                 tags = saved_tags

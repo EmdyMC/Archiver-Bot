@@ -435,13 +435,13 @@ class EditTitleApproval(discord.ui.View):
         if self.approval_message and self.approval_message:
             await self.approval_message.edit(embed=discord.Embed(title="⌛ Timed Out",description=f"Thread title change request by {self.requester.mention}"), view=None)
 
-# Delete thread approval
-class DeleteThreadApprovalView(discord.ui.View):
-    def __init__(self, target_post_id: int, requester: discord.Member, timeout=3600):
+class ThreadApprovalView(discord.ui.View):
+    def __init__(self, requester: discord.Member, request_title: str, timeout=3600):
         super().__init__(timeout=timeout)
-        self.target_post_id = target_post_id
         self.requester = requester
+        self.request_title = request_title
         self.approval_message = None
+        self.processing = False
 
         self.approve_button = discord.ui.Button(label="Approve", style=discord.ButtonStyle.green, custom_id="approve")
         self.reject_button = discord.ui.Button(label="Reject", style=discord.ButtonStyle.red, custom_id="reject")
@@ -453,22 +453,68 @@ class DeleteThreadApprovalView(discord.ui.View):
         self.add_item(self.reject_button)
 
     async def approve_callback(self, interaction: discord.Interaction):
-        if interaction.user == self.requester:
+        if interaction.user.id == self.requester.id:
             await interaction.response.send_message("You can't approve your own request silly", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
-        utility_cog = interaction.client.get_cog("Utility")
+        if self.processing or self.is_finished():
+            await archive_error(interaction, ArchiveError("This request is already being handled."))
+            return
+        self.processing = True
         try:
-            target_post = await interaction.client.fetch_channel(self.target_post_id)
-            post_id, aliases = await interaction.client.get_cog("Parser").delete_thread(target_post)
+            await interaction.response.defer(ephemeral=True)
+            await self.apply_approval(interaction)
         except Exception as error:
             await archive_error(interaction, error)
-            return
+        finally:
+            self.processing = False
+
+    async def apply_approval(self, interaction: discord.Interaction):
+        raise NotImplementedError
+
+    async def mark_approved(self, interaction: discord.Interaction, description: str):
         self.stop()
-        await interaction.followup.edit_message(
-            message_id=interaction.message.id,
-            embed=discord.Embed(title="✅ Approved", description=f"Deleted {target_post.name} from {target_post.parent.jump_url}"),
-            view=None,
+        await interaction.message.edit(embed=discord.Embed(title="✅ Approved", description=description), view=None)
+
+    async def reject_callback(self, interaction: discord.Interaction):
+        if self.processing or self.is_finished():
+            await archive_error(interaction, ArchiveError("This request is already being handled."))
+            return
+        self.processing = True
+        try:
+            await interaction.response.edit_message(
+                embed=discord.Embed(
+                    title="❌ Rejected",
+                    description=f"{self.request_title} by {self.requester.mention} rejected by {interaction.user.mention}",
+                ),
+                view=None,
+            )
+            self.stop()
+        except Exception as error:
+            await archive_error(interaction, error)
+        finally:
+            self.processing = False
+
+    async def on_timeout(self):
+        if self.approval_message and not self.processing:
+            await self.approval_message.edit(
+                embed=discord.Embed(
+                    title="⌛ Timed Out", description=f"{self.request_title} by {self.requester.mention}",
+                ),
+                view=None,
+            )
+
+
+class DeleteThreadApprovalView(ThreadApprovalView):
+    def __init__(self, target_post_id: int, requester: discord.Member, timeout=3600):
+        super().__init__(requester, "Thread deletion request", timeout=timeout)
+        self.target_post_id = target_post_id
+
+    async def apply_approval(self, interaction: discord.Interaction):
+        utility_cog = interaction.client.get_cog("Utility")
+        target_post = await interaction.client.fetch_channel(self.target_post_id)
+        post_id, aliases = await interaction.client.get_cog("Parser").delete_thread(target_post)
+        await self.mark_approved(
+            interaction, f"Deleted {target_post.name} from {target_post.parent.jump_url}",
         )
         summary = "Discord thread deleted."
         if post_id is not None:
@@ -483,18 +529,42 @@ class DeleteThreadApprovalView(discord.ui.View):
                     f"Approved by: {interaction.user.mention}\n{links[:1200]}",
         )
 
-    async def reject_callback(self, interaction: discord.Interaction):
-        utility_cog = interaction.client.get_cog("Utility")
+
+class RestoreThreadApprovalView(ThreadApprovalView):
+    def __init__(self, post_id: int, former_thread_id: str, forum: discord.ForumChannel, tags, requester: discord.Member):
+        super().__init__(requester, "Thread restoration request")
+        self.post_id = post_id
+        self.former_thread_id = former_thread_id
+        self.forum = forum
+        self.tags = list(tags)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if any(role.id in HIGHER_ROLES for role in getattr(interaction.user, "roles", ())):
+            return True
+        await archive_error(interaction, ArchiveError("Only archivers and moderators can review restore requests."))
+        return False
+
+    async def apply_approval(self, interaction: discord.Interaction):
+        parser = interaction.client.get_cog("Parser")
+        thread, manual = await parser.restore_post(
+            self.post_id, interaction.guild_id, self.forum, tags=self.tags,
+            expected_former_thread_id=self.former_thread_id,
+        )
+        summary = f"Restored post #{encode_post_id(self.post_id)} to {thread.jump_url}."
+        if manual:
+            summary += f" {len(manual)} crosspost(s) need a manual link update."
+        await self.mark_approved(interaction, summary)
+        await interaction.followup.send(summary, ephemeral=True)
         try:
-            await interaction.response.defer(ephemeral=True)
-            await interaction.followup.edit_message(message_id=interaction.message.id, embed=discord.Embed(title="❌ Rejected", description=f"Thread deletion request by {self.requester.mention} rejected by {interaction.user.mention}"), view=None)
-            self.stop()
-        except Exception as e:
-            await interaction.followup.send(content=f"Error rejecting thread deletion request: {e}", ephemeral=True)
-            await utility_cog.log(title="Error rejecting thread deletion request", message=f"{e}")
-    async def on_timeout(self):
-        if self.approval_message:
-            await self.approval_message.edit(embed=discord.Embed(title="⌛ Timed Out",description=f"Thread deletion request by {self.requester.mention}"), view=None)
+            links = "\n".join(f"https://discord.com/channels/{interaction.guild_id}/{thread_id}" for thread_id in manual)
+            await interaction.client.get_cog("Utility").log(
+                title="Archive post restored",
+                message=f"{summary}\nRequested by: {self.requester.mention}\n"
+                        f"Approved by: {interaction.user.mention}\n{links[:1200]}",
+            )
+        except discord.HTTPException:
+            logger.exception("Restore audit message failed for thread %s", thread.id)
+
 
 class CrosslinkForumView(discord.ui.View):
     def __init__(self, source, forums):
@@ -749,7 +819,7 @@ class ArchiveFunctions(commands.Cog):
             title="Archive post linked", message=f"Post #{display_id}: {thread.jump_url} by {interaction.user.mention}",
         )
 
-    @app_commands.command(name="restore_post", description="Recreate a deleted archive post from its saved Discord text")
+    @app_commands.command(name="restore_post", description="Request restoration of a deleted archive post from its saved Discord text")
     @app_commands.guild_only()
     @app_commands.describe(post_id="The original base-36 archive post ID", new_channel="Use a different archive forum")
     @app_commands.checks.has_any_role(*HIGHER_ROLES)
@@ -758,32 +828,33 @@ class ArchiveFunctions(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         parser = interaction.client.get_cog("Parser")
 
-        async def restore(selected_interaction, tags=None):
-            thread, manual = await parser.restore_post(archive_id, interaction.guild_id, forum, tags=tags)
-            summary = f"Restored post #{display_id} to {thread.jump_url}."
-            if manual:
-                summary += f" {len(manual)} crosspost(s) need a manual link update."
-            await selected_interaction.followup.send(summary, ephemeral=True)
-            try:
-                links = "\n".join(f"https://discord.com/channels/{interaction.guild_id}/{thread_id}" for thread_id in manual)
-                await selected_interaction.client.get_cog("Utility").log(
-                    title="Archive post restored",
-                    message=f"{summary}\nBy: {selected_interaction.user.mention}\n{links[:1200]}",
-                )
-            except discord.HTTPException:
-                logger.exception("Restore audit message failed for thread %s", thread.id)
-
         try:
             archive_id = decode_post_id(post_id)
             display_id = encode_post_id(archive_id)
-            _, _, forum, tags = await parser.restore_details(archive_id, interaction.guild_id, new_channel)
+            identity, design, forum, tags = await parser.restore_details(archive_id, interaction.guild_id, new_channel)
+
+            async def request_approval(selected_interaction, selected_tags):
+                archiver_chat = selected_interaction.client.get_channel(ARCHIVER_CHAT)
+                if archiver_chat is None or archiver_chat.guild.id != selected_interaction.guild_id:
+                    raise ArchiveError("Archiver chat is unavailable. The restore request could not be sent.")
+                requester = selected_interaction.user
+                view = RestoreThreadApprovalView(archive_id, identity["former_thread_id"], forum, selected_tags, requester)
+                tag_names = ", ".join(tag.name for tag in selected_tags) or "None"
+                embed = discord.Embed(
+                    title=view.request_title,
+                    description=f"{requester.mention} wishes to restore post #{display_id} ({design['title']}) "
+                                f"to {forum.mention}.\n**Tags:** {tag_names}",
+                )
+                view.approval_message = await archiver_chat.send(embed=embed, view=view)
+                await selected_interaction.followup.send("Thread restoration request sent", ephemeral=True)
+
             if forum.flags.require_tag and not tags:
                 await interaction.followup.send(
-                    f"Choose a tag to restore post #{display_id} in {forum.mention}.", ephemeral=True,
-                    view=TagSelectView(forum.available_tags, on_confirm=restore, require_tag=True),
+                    f"Choose a tag for the request to restore post #{display_id} in {forum.mention}.", ephemeral=True,
+                    view=TagSelectView(forum.available_tags, on_confirm=request_approval, require_tag=True),
                 )
             else:
-                await restore(interaction)
+                await request_approval(interaction, tags)
         except Exception as error:
             await archive_error(interaction, error)
 

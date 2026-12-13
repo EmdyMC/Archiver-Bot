@@ -117,7 +117,7 @@ COMMANDS_LIST = '''
 **/tracker_list**: Resend the submission tracker list, clearing the older one
 **/move_post**: Move an archive post to another forum while keeping its post ID
 **/link_post**: Link a base-36 post ID to a replacement thread
-**/restore_post**: Recreate a deleted Discord thread from its saved text using its base-36 post ID
+**/restore_post**: Request restoration of a deleted Discord thread by base-36 post ID for another archiver or moderator to approve
 **/render_from_db**: Preview an archive post by base-36 ID in the current channel
 **/parse_post**: Resync an archive post by thread, Discord thread ID, or base-36 post ID
 **/rebuild_site**: Request a rebuild of the archive website
