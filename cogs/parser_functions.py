@@ -1253,10 +1253,10 @@ class Parser(commands.Cog):
             return False
         return True
 
-    @app_commands.command(name="post", description="Share an archive post's website link in this channel")
+    @app_commands.command(name="find", description="Share an archive post's website link in this channel")
     @app_commands.describe(design="Enter a base-36 post ID or search by title", ping_user="Member to ping with the link")
     @app_commands.guild_only()
-    async def post(self, interaction: discord.Interaction, design: str, ping_user: discord.Member | None = None):
+    async def find(self, interaction: discord.Interaction, design: str, ping_user: discord.Member | None = None):
         try:
             post_id = decode_post_id(design)
         except ValueError:
@@ -1286,8 +1286,8 @@ class Parser(commands.Cog):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ping_user], replied_user=False),
         )
 
-    @post.autocomplete("design")
-    async def post_autocomplete(self, interaction: discord.Interaction, current: str):
+    @find.autocomplete("design")
+    async def find_autocomplete(self, interaction: discord.Interaction, current: str):
         query = " ".join(current.casefold().split())
         if not query:
             return []

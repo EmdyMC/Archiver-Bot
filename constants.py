@@ -104,7 +104,7 @@ BUILDING_SERVERS = '''<:decorators:1422937102936703026> [**TMC Decorators**](htt
 
 COMMANDS_LIST = '''
 ## Archive lookup:
-**/post**: Search by title or enter a base-36 post ID to share its website link in chat
+**/find**: Search by title or enter a base-36 post ID to share its website link in chat
 ## Helper commands:
 **/tag_selector**: Set the tags of the current submission/archive corrections/ help forum post
 **Pin** *(App command)*: Pin the selected message
