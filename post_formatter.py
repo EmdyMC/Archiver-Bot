@@ -34,6 +34,7 @@ LINK_BUTTON_STYLE = 5
 TEXT_DISPLAY_LIMIT = 4_000
 COMPONENT_LIMIT = 40
 MEDIA_GALLERY_LIMIT = 10
+LINK_BUTTON_URL_LIMIT = 512
 DISCORD_CDN_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
 VIEWABLE_SCHEMATICS = (".litematic", ".schem", ".schematic", ".nbt", ".mcstructure")
 FIGURE_REFERENCE = re.compile(r"\bfigures?\s+[1-9]\d*\b", re.IGNORECASE)
@@ -277,23 +278,33 @@ def _file_url(link):
     return url
 
 
-def _file_link(node, fallback):
+def _schematic_viewer_url(node):
+    url = _file_url(node["url"])
+    if urlsplit(url).path.lower().endswith(VIEWABLE_SCHEMATICS):
+        return "https://viewer.tmcc.dev/?" + urlencode({"url": url})
+    return None
+
+
+def _file_link(node, fallback, *, include_view=False):
     note = node.get("note", "").strip().rstrip(":")
     if label := re.fullmatch(r"\[([^\]]+)\]\(<?", note):
         note = label[1]
-    return _link(note or fallback, _file_url(node["url"]))
+    link = _link(note or fallback, _file_url(node["url"]))
+    if include_view and (viewer_url := _schematic_viewer_url(node)):
+        link += f" \\[{_link('View', viewer_url)}\\]"
+    return link
 
 
-def _file_tree(nodes, depth):
+def _file_tree(nodes, depth, *, include_view):
     indent = "  " * depth
     for index, node in enumerate(nodes, start=1):
         if node["type"] == "folder":
             name = node["name"].rstrip(":")
-            yield f"{indent}- {name}:", None
-            yield from _file_tree(node["children"], depth + 1)
+            yield f"{indent}- {name}:"
+            yield from _file_tree(node["children"], depth + 1, include_view=include_view)
         else:
-            link = _file_link(node, node.get("name") or f"File {index}")
-            yield f"{indent}- {link}", node
+            link = _file_link(node, node.get("name") or f"File {index}", include_view=include_view)
+            yield f"{indent}- {link}"
 
 
 def _file_nodes(nodes):
@@ -314,49 +325,33 @@ def _labeled_images(nodes):
             yield node
 
 
-def _file_group(nodes, singular, plural):
+def _file_group(nodes, singular, plural, *, include_view=False):
     if not nodes:
         return []
     if len(nodes) == 1 and nodes[0]["type"] == "file":
         node = nodes[0]
-        link = _file_link(node, singular)
-        line = f"- {singular}: {link}" if node.get("note") else f"- {link}"
-        return [(line, node)]
-    return [(f"- {plural}:", None), *_file_tree(nodes, depth=1)]
+        link = _file_link(node, singular, include_view=include_view)
+        return [f"- {singular}: {link}" if node.get("note") else f"- {link}"]
+    return [f"- {plural}:", *_file_tree(nodes, depth=1, include_view=include_view)]
 
 
 def _files(files, website_url, images_first):
     schematics = files.get("schematics", [])
     worlds = files.get("world_downloads", [])
-    image_nodes = files.get("images", [])
-    images = _file_group(list(_labeled_images(image_nodes)), "Image", "Images")
-    viewer_file = next((
-        file for file in _file_nodes(schematics)
-        if urlsplit(_file_url(file["url"])).path.lower().endswith(VIEWABLE_SCHEMATICS)
-    ), None)
-    viewer_link = ""
-    if viewer_file:
-        viewer_url = "https://viewer.tmcc.dev/?" + urlencode({"url": _file_url(viewer_file["url"])})
-        viewer_link = f" \\[{_link('View', viewer_url)}\\]"
-
-    schematic_folders = any(node["type"] == "folder" for node in schematics)
+    images = _file_group(list(_labeled_images(files.get("images", []))), "Image", "Images")
+    has_folders = any(node["type"] == "folder" for group in files.values() for node in group)
+    browser_url = website_url + "?modal=file-browser" if website_url and has_folders else None
     world_folders = any(node["type"] == "folder" for node in worlds)
-    image_folders = any(node["type"] == "folder" for node in image_nodes)
-    browser_url = website_url + "?modal=file-browser" if website_url else None
-    if browser_url and (schematic_folders or (image_folders and schematics and not world_folders)):
-        downloads = [(f"- {_link('Schematics', browser_url)}", None)]
-        first_file = viewer_file or next(_file_nodes(schematics), None)
-        if first_file:
-            downloads.append((f"  - {_file_link(first_file, 'Download schematic')}", first_file))
+    if browser_url and schematics:
+        downloads = [f"- {_link('Schematics', browser_url)}"]
     else:
-        downloads = _file_group(schematics, "Schematic", "Schematics")
-    if browser_url and (world_folders or (image_folders and worlds and not schematics)):
-        downloads.append((f"- {_link('World Downloads', browser_url)}", None))
+        downloads = _file_group(schematics, "Schematic", "Schematics", include_view=True)
+    if browser_url and worlds and (world_folders or not schematics):
+        downloads.append(f"- {_link('World Downloads', browser_url)}")
     else:
         downloads.extend(_file_group(worlds, "World Download", "World Downloads"))
 
-    entries = images + downloads if images_first else downloads + images
-    return [line + viewer_link if node is viewer_file else line for line, node in entries]
+    return images + downloads if images_first else downloads + images
 
 
 def _sections(post, file_rows):
@@ -455,10 +450,18 @@ def _post_sections(design, post_id, images_first):
         galleries[0].insert(0, {"type": SEPARATOR, "divider": True, "spacing": 1})
         sections.append(("Image gallery", galleries))
 
+    buttons = []
+    schematics = _file_nodes(files.get("schematics", []))
+    viewer_urls = (_schematic_viewer_url(node) for node in schematics)
+    viewer_url = next((url for url in viewer_urls if url), None)
+    if viewer_url and len(viewer_url) <= LINK_BUTTON_URL_LIMIT:
+        buttons.append(_link_button("View Schematic", viewer_url))
     if website_url:
+        buttons.append(_link_button("Website Link", website_url))
+    if buttons:
         if not sections:
-            sections.append(("Website Link", []))
-        sections[-1][1].append([{"type": ACTION_ROW, "components": [_link_button("Website Link", website_url)]}])
+            sections.append(("Links", []))
+        sections[-1][1].append([{"type": ACTION_ROW, "components": buttons}])
     return sections
 
 
