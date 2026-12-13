@@ -202,17 +202,57 @@ class MessageActions(commands.Cog):
             return source
         return None
 
+    async def highlight_archive_reply(
+        self, replacement: discord.Message, reference: discord.MessageReference, links_text: str,
+    ) -> None:
+        target = reference.resolved or reference.cached_message
+        if isinstance(target, discord.DeletedReferencedMessage) or reference.message_id is None:
+            return
+        try:
+            if target is None:
+                target = await replacement.channel.fetch_message(reference.message_id)
+            mention = target.author.mention
+            content = f"{links_text}\n{mention}"
+            fields = {"content": content}
+            if len(content) > DISCORD_CHAR_LIMIT:
+                fields = {"content": mention, "embed": discord.Embed(description=links_text)}
+            # Add the mention after sending so Discord applies the highlight on edit.
+            await replacement.edit(
+                **fields,
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, roles=False, users=[target.author], replied_user=False,
+                ),
+            )
+        except discord.NotFound:
+            return
+        except discord.HTTPException:
+            logger.warning("Could not highlight archive reply %s", replacement.id, exc_info=True)
+
     async def replace_archive_share(self, message: discord.Message) -> bool:
         guild_id = message.guild.id
         reference = message.reference
         is_forward = reference is not None and reference.type == discord.MessageReferenceType.forward
-        forward_id = reference.channel_id if is_forward and reference.guild_id in (None, guild_id) else None
-        links = list(discord_post_links(message.content, guild_id))
-        thread_ids = {thread_id for _, _, thread_id in links}
-        if forward_id is not None:
-            thread_ids.add(forward_id)
-        if not thread_ids:
-            return False
+        has_other_payload = any((message.attachments, message.stickers, message.poll, message.components))
+        if is_forward:
+            if reference.guild_id not in (None, guild_id):
+                return False
+            thread_ids = [reference.channel_id]
+            delete_original = not (has_other_payload or message.content.strip())
+        else:
+            if has_other_payload:
+                return False
+            thread_ids = []
+            position = 0
+            for start, end, thread_id in discord_post_links(message.content, guild_id):
+                if message.content[position:start].strip():
+                    return False
+                thread_ids.append(thread_id)
+                position = end
+            if not thread_ids or message.content[position:].strip():
+                return False
+            delete_original = True
+
+        thread_ids = list(dict.fromkeys(thread_ids))
 
         post_ids = {}
         parser = self.bot.get_cog("Parser")
@@ -229,56 +269,47 @@ class MessageActions(commands.Cog):
             f"**In:** {message.channel.jump_url}\n"
             f"**Message:** {message.jump_url}"
         )
-        website_urls = {}
-        forward_url = None
+        urls = {}
         for thread_id in thread_ids:
             post_id = post_ids.get(thread_id)
-            if post_id is None and thread_id != forward_id:
-                continue
+            if post_id is None and not is_forward:
+                return False
             source = await self.archive_share_thread(guild_id, thread_id, log_context)
             if source is None:
-                continue
-            if post_id is not None:
-                website_urls[thread_id] = post_website_url(post_id)
-            if thread_id == forward_id:
-                forward_url = website_urls.get(thread_id, source.jump_url)
+                return False
+            url = post_website_url(post_id) if post_id is not None else source.jump_url
+            urls[url] = None
 
-        urls = {}
-        remaining_text = []
-        position = 0
-        for start, end, thread_id in links:
-            if url := website_urls.get(thread_id):
-                urls[url] = None
-                remaining_text.append(message.content[position:start])
-                position = end
-        remaining_text.append(message.content[position:])
-        if forward_url:
-            urls[forward_url] = None
-        if not urls:
-            return False
-
-        delete_original = (
-            (not is_forward or forward_url is not None)
-            and not (message.attachments or message.stickers or message.poll or message.components)
-            and not "".join(remaining_text).strip()
+        reply = None
+        if (
+            not is_forward and message.type == discord.MessageType.reply
+            and reference is not None and reference.message_id is not None
+        ):
+            reply = discord.MessageReference(
+                message_id=reference.message_id, channel_id=reference.channel_id,
+                guild_id=reference.guild_id, fail_if_not_exists=False,
+            )
+        allowed_mentions = discord.AllowedMentions(
+            everyone=False, roles=False, users=[message.author] if is_forward else False,
+            replied_user=False,
         )
         utility_cog = self.bot.get_cog("Utility")
         links_text = "\n".join(urls)
-        separator = " " if len(urls) == 1 else "\n"
-        content = f"{links_text}{separator}{message.author.mention}"
-        allowed_mentions = discord.AllowedMentions(everyone=False, roles=False, users=[message.author], replied_user=False)
+        content = f"{links_text} {message.author.mention}" if is_forward else links_text
+        embed = None
+        if len(content) > DISCORD_CHAR_LIMIT:
+            embed = discord.Embed(description=links_text)
+            content = None
 
         replacement = None
         try:
-            if len(content) > DISCORD_CHAR_LIMIT:
-                replacement = await message.channel.send(
-                    message.author.mention, embed=discord.Embed(description=links_text),
-                    allowed_mentions=allowed_mentions,
-                )
-            else:
-                replacement = await message.channel.send(content, allowed_mentions=allowed_mentions)
+            replacement = await message.channel.send(
+                content, embed=embed, reference=reply, allowed_mentions=allowed_mentions, silent=reply is not None,
+            )
             if delete_original:
                 await message.delete()
+            if reply is not None:
+                await self.highlight_archive_reply(replacement, reference, links_text)
         except discord.HTTPException as error:
             action = "delete the original message" if replacement is not None else "send the archive links"
             if replacement is not None:
@@ -302,20 +333,21 @@ class MessageActions(commands.Cog):
             if message.reference and message.reference.channel_id == 666349583227682819:
                 return
             await self.pin_snapshot_messages(message)
-        # Reply to pings
-        if self.bot.user in message.mentions:
-            random_message = random.choice(RANDOM_REPLIES)
-            await message.reply(content=random_message, mention_author=False)
-        # Catch images sent by no chat users
-        if message.author.get_role(NO_CHAT) and not any(role.id in STAFF_ROLES for role in message.author.roles):
-            await self.handle_no_chat_users(message)
         # Handle archive shares in #help and help forum replies.
-        elif (
+        no_chat = message.author.get_role(NO_CHAT) and not any(role.id in STAFF_ROLES for role in message.author.roles)
+        if not no_chat and (
             (isinstance(message.channel, discord.TextChannel) and message.channel.id == HELP_CHANNEL)
             or (isinstance(message.channel, discord.Thread) and message.channel.parent_id == HELP_FORUM and message.id != message.channel.id)
         ):
             if await self.replace_archive_share(message):
                 return
+        # Reply to pings
+        if self.bot.user in message.mentions:
+            random_message = random.choice(RANDOM_REPLIES)
+            await message.reply(content=random_message, mention_author=False)
+        # Catch images sent by no chat users
+        if no_chat:
+            await self.handle_no_chat_users(message)
         # Pin first message in submission posts and send info message
         if isinstance(message.channel, discord.Thread) and message.channel.parent_id == SUBMISSIONS_CHANNEL:
             if message.id == message.channel.id:
