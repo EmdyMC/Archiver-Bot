@@ -414,6 +414,10 @@ def _media_gallery(urls):
     return {"type": MEDIA_GALLERY, "items": [{"media": {"url": url}} for url in urls]}
 
 
+def _image_divider():
+    return {"type": SEPARATOR, "divider": True, "spacing": 2}
+
+
 def _link_button(label, url):
     return {"type": BUTTON, "style": LINK_BUTTON_STYLE, "label": label, "url": url}
 
@@ -423,12 +427,15 @@ def _post_sections(design, post_id, images_first):
     website_url = _website_url(design, post_id)
     files = post.get("files", {})
     images = [_file_url(node["url"]) for node in _file_nodes(files.get("images", []))]
+    text_sections = _sections(post, _files(files, website_url, images_first))
     sections = []
     if images:
-        sections.append(("Post image", [[_media_gallery(images[:1])]]))
+        first_image_components = [_media_gallery(images[:1])]
+        if text_sections:
+            first_image_components.append(_image_divider())
+        sections.append(("Post image", [first_image_components]))
 
-    file_rows = _files(files, website_url, images_first)
-    sections.extend(_sections(post, file_rows))
+    sections.extend(text_sections)
 
     figures = sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
     figure_groups = []
@@ -447,7 +454,7 @@ def _post_sections(design, post_id, images_first):
             [_media_gallery(images[start:start + MEDIA_GALLERY_LIMIT])]
             for start in range(1, len(images), MEDIA_GALLERY_LIMIT)
         ]
-        galleries[0].insert(0, {"type": SEPARATOR, "divider": True, "spacing": 2})
+        galleries[0].insert(0, _image_divider())
         sections.append(("Image gallery", galleries))
 
     buttons = []
