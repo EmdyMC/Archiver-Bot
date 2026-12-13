@@ -341,8 +341,8 @@ class MessageActions(commands.Cog):
         ):
             if await self.replace_archive_share(message):
                 return
-        # Reply to pings
-        if self.bot.user in message.mentions:
+        # Discord includes automatic reply pings in message.mentions.
+        if self.bot.user in message.mentions and self.bot.user.id in message.raw_mentions:
             random_message = random.choice(RANDOM_REPLIES)
             await message.reply(content=random_message, mention_author=False)
         # Catch images sent by no chat users
