@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from discord_sync import DiscordSyncWorker, NeedsReview
-from discord_sync_queue import DiscordSyncQueue
+from archive_store import ArchiveError
+from discord_sync import DiscordSyncWorker, NeedsReview, RetryLater, SyncResult
+from discord_sync_queue import DiscordSyncQueue, SyncClaimLost
 
 
 class DiscordSyncTests(unittest.IsolatedAsyncioTestCase):
@@ -26,15 +27,19 @@ class DiscordSyncTests(unittest.IsolatedAsyncioTestCase):
         self.design = {"post_id": 17, "title": "Test", "channel_ids": ["123"], "tags": [],
                        "post_data": {"description": "Example"}}
         self.copies = {}
-        self.store = SimpleNamespace(discord_sync=SimpleNamespace(touch=Mock()))
+        self.applied = None
+        self.store = SimpleNamespace(discord_sync=SimpleNamespace(touch=Mock(), release=Mock(return_value=True)))
         self.primary = Mock()
+        self.log = AsyncMock()
         self.parser = SimpleNamespace(
-            bot=SimpleNamespace(user=SimpleNamespace(id=42), fetch_channel=AsyncMock(side_effect=self.forums.get)),
+            bot=SimpleNamespace(user=SimpleNamespace(id=42), fetch_channel=AsyncMock(side_effect=self.forums.get),
+                                get_cog=Mock(return_value=SimpleNamespace(log=self.log))),
             fetch_thread=AsyncMock(side_effect=self.threads.get), starter=AsyncMock(), db=self.db, store=self.store,
+            post_titles_changed=asyncio.Event(),
         )
         self.worker = DiscordSyncWorker(self.parser, Mock(return_value=[SimpleNamespace(to_components=lambda: [])]))
         self.worker.check_forum = Mock()
-        self.worker.render_thread = AsyncMock()
+        self.worker.render_thread = AsyncMock(return_value=False)
         self.worker.post_once = AsyncMock(side_effect=lambda job, http, path, payload, forum_id, copy, field: {
             "id": {"123": "555", "124": "556", "125": "557"}[forum_id],
         })
@@ -49,36 +54,66 @@ class DiscordSyncTests(unittest.IsolatedAsyncioTestCase):
                 self.copies[forum_id] = dict(copy)
         elif name == "set_discord_primary":
             self.primary(args[1])
+            self.applied = {"forum_ids": args[1], "render_hash": kwargs["render_hash"]}
         else:
-            return {"design": self.design, "identity": {"discord_sync": {
-                key: dict(copy) for key, copy in self.copies.items()
-            }}, "pending_write": None}[name]
+            return {"design": self.design, "identity": {
+                "discord_sync": {key: dict(copy) for key, copy in self.copies.items()},
+                "discord_sync_applied": self.applied,
+            }, "pending_write": None}[name]
 
     async def test_each_unique_channel_gets_a_copy_and_retry_edits_in_place(self):
         self.design["channel_ids"] = ["123", "124", "123"]
 
-        await self.worker.reconcile(self.job, None)
-        await self.worker.reconcile(self.job, None)
+        created = await self.worker.reconcile(self.job, None)
+        unchanged = await self.worker.reconcile(self.job, None)
 
         self.assertEqual(self.copies, {"123": {"thread_id": "555"}, "124": {"thread_id": "556"}})
         self.assertEqual(self.worker.post_once.await_count, 2)
         self.assertEqual(self.worker.render_thread.await_count, 4)
         self.primary.assert_called_with(["123", "124"])
+        self.assertEqual(created.action, "created")
+        self.assertEqual(created.thread_ids, ("555", "556"))
+        self.assertIsNone(unchanged)
+
+    async def test_success_after_an_edit_retry_uses_the_last_completed_render(self):
+        await self.worker.reconcile(self.job, None)
+        self.design["title"] = "Updated title"
+        self.copies["123"]["render_hash"] = "already-rendered-during-the-first-attempt"
+
+        result = await self.worker.reconcile(self.job, None)
+
+        self.assertEqual(result.action, "updated")
+        self.assertEqual(result.thread_ids, ("555",))
+        self.worker.post_once.assert_awaited_once()
 
     async def test_move_renders_destination_before_deleting_removed_copy(self):
         self.copies.update({"123": {"thread_id": "555"}, "124": {"thread_id": "556"}})
+        self.applied = {"forum_ids": ["123", "124"], "render_hash": "previous"}
         self.design["channel_ids"] = ["124", "125"]
 
         async def observe_render(job, thread, *args):
             self.threads["555"].delete.assert_not_awaited()
 
         self.worker.render_thread.side_effect = observe_render
-        await self.worker.reconcile(self.job, None)
+        result = await self.worker.reconcile(self.job, None)
 
         self.threads["555"].delete.assert_awaited_once()
         self.threads["556"].delete.assert_not_awaited()
         self.assertEqual(self.copies, {"124": {"thread_id": "556"}, "125": {"thread_id": "557"}})
         self.primary.assert_called_once_with(["124", "125"])
+        self.assertEqual(result.action, "moved")
+        self.assertEqual(result.removed_forums, ("123",))
+
+    async def test_success_after_move_retry_uses_the_last_completed_destinations(self):
+        self.applied = {"forum_ids": ["123", "124"], "render_hash": "previous"}
+        self.design["channel_ids"] = ["124", "125"]
+        self.copies.update({"124": {"thread_id": "556"}, "125": {"thread_id": "557"}})
+
+        result = await self.worker.reconcile(self.job, None)
+
+        self.assertEqual(result.action, "moved")
+        self.assertEqual(result.removed_forums, ("123",))
+        self.worker.post_once.assert_not_awaited()
 
     async def test_move_holds_when_design_uses_an_attachment_from_the_old_thread(self):
         self.copies["123"] = {"thread_id": "555"}
@@ -97,13 +132,15 @@ class DiscordSyncTests(unittest.IsolatedAsyncioTestCase):
         self.copies.update({"123": {"thread_id": "555"}, "124": {"thread_id": "556"}})
         self.design = None
 
-        await self.worker.reconcile(self.job, None)
+        result = await self.worker.reconcile(self.job, None)
 
         self.threads["555"].delete.assert_awaited_once()
         self.threads["556"].delete.assert_awaited_once()
         self.worker.post_once.assert_not_awaited()
         self.assertEqual(self.copies, {})
         self.primary.assert_called_once_with([])
+        self.assertEqual(result.action, "deleted")
+        self.assertEqual(result.removed_forums, ("123", "124"))
 
     async def test_lost_create_response_recovers_thread_using_starter(self):
         async def lost_response(job, http, path, payload, *args):
@@ -117,11 +154,78 @@ class DiscordSyncTests(unittest.IsolatedAsyncioTestCase):
             await self.worker.reconcile(self.job, None)
         self.assertIn("create_attempt", self.copies["123"])
 
-        await self.worker.reconcile(self.job, None)
+        result = await self.worker.reconcile(self.job, None)
 
         self.worker.post_once.assert_awaited_once()
         self.assertEqual(self.copies, {"123": {"thread_id": "555"}})
         self.worker.render_thread.assert_awaited_once()
+        self.assertEqual(result.action, "created")
+
+    async def test_edit_during_creation_uses_the_same_thread_on_the_next_pass(self):
+        async def create_and_requeue(*args):
+            self.design = {**self.design, "title": "Second edit"}
+            return {"id": "555"}
+
+        self.worker.post_once.side_effect = create_and_requeue
+        self.worker.render_thread.side_effect = [SyncClaimLost(), True]
+        self.store.discord_sync.release.side_effect = [False, True]
+
+        await self.worker.apply(self.job, None)
+
+        self.log.assert_not_awaited()
+        self.store.discord_sync.release.assert_called_once_with(self.job, "superseded", error=None, retry_after=None)
+        self.assertEqual(self.copies["123"]["thread_id"], "555")
+
+        await self.worker.apply(self.job, None)
+
+        self.worker.post_once.assert_awaited_once()
+        self.assertEqual(self.worker.render_thread.await_args.args[2]["title"], "Second edit")
+        self.store.discord_sync.release.assert_called_with(self.job, "synced", error=None, retry_after=None)
+        self.assertEqual(self.log.await_args.kwargs["title"], "Archive post created")
+
+    async def test_channel_logs_success_and_actionable_errors(self):
+        for action in ("created", "updated", "moved", "deleted"):
+            with self.subTest(action=action):
+                self.log.reset_mock()
+                self.worker.reconcile = AsyncMock(return_value=SyncResult(action, "Test", ("555",), ("124",)))
+                await self.worker.apply(self.job, None)
+                self.log.assert_awaited_once()
+                self.assertEqual(self.log.await_args.kwargs["title"], f"Archive post {action}")
+                self.assertIn("Post #h", self.log.await_args.kwargs["message"])
+
+        for error, title in ((ArchiveError("Fix the forum"), "Archive sync failed"),
+                             (NeedsReview("Check the thread"), "Archive sync needs review")):
+            with self.subTest(title=title):
+                self.log.reset_mock()
+                self.worker.reconcile = AsyncMock(side_effect=error)
+                with self.assertLogs("discord_sync", level="WARNING"):
+                    await self.worker.apply(self.job, None)
+                self.log.assert_awaited_once()
+                self.assertEqual(self.log.await_args.kwargs["title"], title)
+                self.assertIn(str(error), self.log.await_args.kwargs["message"])
+
+    async def test_channel_ignores_retries_noops_and_superseded_errors(self):
+        await self.worker.reconcile(self.job, None)
+        await self.worker.apply(self.job, None)
+        self.worker.reconcile = AsyncMock(side_effect=RetryLater("Rate limited"))
+        with self.assertLogs("discord_sync", level="WARNING") as logs:
+            await self.worker.apply(self.job, None)
+        self.assertIn("retrying", logs.output[0])
+
+        self.worker.reconcile.side_effect = SyncClaimLost()
+        await self.worker.apply(self.job, None)
+        self.worker.reconcile.side_effect = ArchiveError("Obsolete failure")
+        self.store.discord_sync.release.return_value = False
+        with self.assertLogs("discord_sync", level="WARNING"):
+            await self.worker.apply(self.job, None)
+
+        self.log.assert_not_awaited()
+
+    async def test_channel_log_failure_does_not_retry_a_successful_sync(self):
+        self.log.side_effect = TimeoutError()
+        with self.assertLogs("discord_sync", level="WARNING"):
+            await self.worker.apply(self.job, None)
+        self.store.discord_sync.release.assert_called_once_with(self.job, "synced", error=None, retry_after=None)
 
     async def test_unresolved_create_does_not_publish_again(self):
         async def archived_threads(**kwargs):
@@ -191,7 +295,7 @@ class QueueTests(unittest.TestCase):
         queue = DiscordSyncQueue(collection)
         job = {"_id": 17, "lease": {"token": "worker-claim"}}
 
-        queue.release(job, "synced")
+        self.assertTrue(queue.release(job, "synced"))
 
         criteria = collection.delete_one.call_args.args[0]
         self.assertEqual(criteria["_id"], 17)
@@ -205,12 +309,24 @@ class QueueTests(unittest.TestCase):
         queue = DiscordSyncQueue(collection)
         job = {"_id": 17, "lease": {"token": "worker-claim"}}
 
-        queue.release(job, "synced")
+        self.assertFalse(queue.release(job, "synced"))
 
         self.assertFalse(collection.delete_one.call_args.args[0]["pending"])
         criteria, update = collection.update_one.call_args.args
         self.assertEqual(criteria["lease.token"], "worker-claim")
         self.assertEqual(update, {"$unset": {"lease": ""}})
+
+    def test_failure_cannot_overwrite_a_request_queued_while_applying(self):
+        collection = Mock()
+        collection.update_one.return_value.matched_count = 0
+        queue = DiscordSyncQueue(collection)
+        job = {"_id": 17, "lease": {"token": "worker-claim"}}
+
+        self.assertFalse(queue.release(job, "failed", error="Obsolete failure"))
+
+        failure, release = collection.update_one.call_args_list
+        self.assertFalse(failure.args[0]["pending"])
+        self.assertEqual(release.args[1], {"$unset": {"lease": ""}})
 
 
 if __name__ == "__main__":

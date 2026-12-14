@@ -1,6 +1,7 @@
 """Apply the site's archive publication requests to Discord."""
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -15,7 +16,7 @@ from bson import ObjectId
 import discord
 from pymongo.errors import PyMongoError
 
-from archive_ids import MAX_ARCHIVE_ID, post_website_url
+from archive_ids import MAX_ARCHIVE_ID, encode_post_id, post_website_url
 from archive_store import ArchiveError
 from constants import ARCHIVE_CATEGORIES, ARCHIVE_GUILD_ID
 from discord_sync_queue import JOB_SECONDS, POLL_SECONDS, SyncClaimLost
@@ -38,6 +39,14 @@ class RetryLater(Exception):
 
 class PostRejected(ArchiveError):
     """Discord confirmed that a one-shot POST did not create anything."""
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    action: str
+    title: str | None
+    thread_ids: tuple[str, ...]
+    removed_forums: tuple[str, ...]
 
 
 class DiscordSyncWorker:
@@ -108,9 +117,10 @@ class DiscordSyncWorker:
 
     async def apply(self, job, http):
         status, error, retry_after = "synced", None, None
+        result = None
         try:
             async with asyncio.timeout(JOB_SECONDS):
-                await self.reconcile(job, http)
+                result = await self.reconcile(job, http)
         except SyncClaimLost:
             status = "superseded"
         except NeedsReview as exc:
@@ -124,10 +134,39 @@ class DiscordSyncWorker:
         except Exception as exc:
             logger.exception("Discord sync failed for post %s", job["_id"])
             status, error = "failed", f"Unexpected {type(exc).__name__}. Check the bot logs."
-        await asyncio.to_thread(self.queue.release, job, status, error=error, retry_after=retry_after)
+        released = await asyncio.to_thread(self.queue.release, job, status, error=error, retry_after=retry_after)
         self.parser.post_titles_changed.set()
         if error is not None:
             logger.warning("Discord sync for post %s is %s: %s", job["_id"], status, error)
+        if result is not None or (released and status in {"failed", "needs_review"}):
+            await self.log_outcome(job["_id"], status, result, error)
+
+    async def log_outcome(self, post_id, status, result, error):
+        utility = self.bot.get_cog("Utility")
+        if utility is None:
+            return
+
+        valid_id = isinstance(post_id, int) and not isinstance(post_id, bool) and 0 < post_id <= MAX_ARCHIVE_ID
+        label = f"Post #{encode_post_id(post_id)}" if valid_id else f"Queue entry {str(post_id)[:100]}"
+        lines = [label]
+        if result is not None:
+            title = f"Archive post {result.action}"
+            colour = discord.Color.green()
+            if result.title:
+                lines[0] += f" · {discord.utils.escape_markdown(result.title)}"
+            if result.thread_ids:
+                lines.append("Threads " + ", ".join(f"<#{thread_id}>" for thread_id in result.thread_ids))
+            if result.removed_forums:
+                lines.append("Removed from " + ", ".join(f"<#{forum_id}>" for forum_id in result.removed_forums))
+        else:
+            title = "Archive sync needs review" if status == "needs_review" else "Archive sync failed"
+            colour = discord.Color.orange() if status == "needs_review" else discord.Color.red()
+            lines.append(discord.utils.escape_markdown(str(error)[:500]))
+        try:
+            async with asyncio.timeout(10):
+                await utility.log(title=title, message="\n".join(lines)[:4000], colour=colour)
+        except (discord.HTTPException, aiohttp.ClientError, TimeoutError):
+            logger.warning("Could not send the Discord sync log for post %s", post_id, exc_info=True)
 
     async def save_copy(self, job, forum_id, copy, *, current=False, bind=False, remove=(), **fields):
         updated = {**copy, **fields}
@@ -145,9 +184,21 @@ class DiscordSyncWorker:
         design = await self.parser.db("design", post_id)
         identity = await self.parser.db("identity", post_id) or {}
         copies = identity.get("discord_sync")
+        previous = identity.get("discord_sync_applied")
         if copies is None:
             legacy_thread = await self.legacy_thread(identity, design)
-            copies = await self.parser.db("prepare_discord_copies", job, legacy_thread)
+            copies, previous = await self.parser.db("prepare_discord_copies", job, legacy_thread)
+
+        if previous is not None:
+            old_forums = previous["forum_ids"]
+        else:
+            # Existing deployments may have synced posts before we stored the applied state.
+            old_forums = [forum_id for forum_id, copy in copies.items() if copy.get("thread_id")]
+            primary = identity.get("channel_id")
+            if not identity.get("thread_id"):
+                old_forums = []
+            elif primary:
+                old_forums = [primary, *(forum_id for forum_id in old_forums if forum_id != primary)]
 
         destinations = {}
         if design and design.get("is_deleted") is not True:
@@ -171,6 +222,7 @@ class DiscordSyncWorker:
                 await self.save_copy(job, forum_id, copy, bind=True, remove=("create_attempt",),
                                      thread_id=str(thread.id))
 
+        updated = False
         for forum_id, (forum, tags) in destinations.items():
             copy = copies.setdefault(forum_id, {})
             if thread_id := copy.get("thread_id"):
@@ -179,12 +231,16 @@ class DiscordSyncWorker:
                     raise NeedsReview(f"Mapped Discord thread {thread_id} is missing. Verify the mapping before recreating it.")
             else:
                 thread = await self.create_thread(job, forum, design["title"], tags, copy, http)
-            await self.render_thread(job, thread, design, tags, measurements, copy, http)
+            if await self.render_thread(job, thread, design, tags, measurements, copy, http):
+                updated = True
 
         # A move creates and renders all destinations before removing former copies.
-        for forum_id in copies.keys() - destinations.keys():
+        removed_forums = dict.fromkeys(forum_id for forum_id in old_forums if forum_id not in destinations)
+        for forum_id in sorted(copies.keys() - destinations.keys()):
             copy = copies[forum_id]
             thread_id = copy.get("thread_id")
+            if thread_id:
+                removed_forums[forum_id] = None
             if thread_id and (thread := await self.mapped_thread(thread_id, forum_id)):
                 await asyncio.to_thread(self.queue.touch, job, current=True)
                 try:
@@ -194,7 +250,29 @@ class DiscordSyncWorker:
                         raise
             await self.parser.db("write_discord_copy", job, forum_id, None)
 
-        await self.parser.db("set_discord_primary", job, list(destinations), copies)
+        forum_ids = list(destinations)
+        render_hash = None
+        if forum_ids:
+            rendered = {forum_id: [copies[forum_id].get("render_hash"), sorted(tag.id for tag in tags)]
+                        for forum_id, (_, tags) in destinations.items()}
+            payload = json.dumps([design["title"], rendered], sort_keys=True)
+            render_hash = hashlib.sha256(payload.encode()).hexdigest()
+        await self.parser.db("set_discord_primary", job, forum_ids, copies, render_hash=render_hash)
+
+        if not forum_ids:
+            if removed_forums:
+                return SyncResult("deleted", None, (), tuple(removed_forums))
+            return None
+        if not old_forums:
+            action = "created"
+        elif old_forums[0] != forum_ids[0] or set(old_forums) != set(forum_ids) or removed_forums:
+            action = "moved"
+        elif updated or (previous is not None and previous.get("render_hash") != render_hash):
+            action = "updated"
+        else:
+            return None
+        return SyncResult(action, design["title"], tuple(copies[key]["thread_id"] for key in forum_ids),
+                          tuple(removed_forums))
 
     async def legacy_thread(self, identity, design):
         thread_id = identity.get("thread_id")
@@ -326,7 +404,7 @@ class DiscordSyncWorker:
             changes["applied_tags"] = tags
         rerender = copy.get("render_hash") != digest or copy.get("reply_attempt")
         if not changes and not rerender and not copy.get("rearchive"):
-            return
+            return False
         await asyncio.to_thread(self.queue.touch, job, current=True)
         rearchive = thread.archived or copy.get("rearchive")
         if thread.archived and (changes or rerender):
@@ -345,6 +423,7 @@ class DiscordSyncWorker:
                     if not thread.archived:
                         await thread.edit(archived=True)
                     await self.save_copy(job, forum_id, copy, remove=("rearchive",))
+        return bool(changes or rerender)
 
     @staticmethod
     async def edit_message(message, view):

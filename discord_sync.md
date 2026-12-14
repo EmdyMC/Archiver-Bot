@@ -13,7 +13,7 @@ await db.collection("discord_sync").updateOne(
 )
 ```
 
-`postId` is the BSON integer stored as `designs.designs.post_id`. The site can finish after the transaction commits.
+`postId` is the BSON integer stored as `designs.designs.post_id`. The site writes `pending: true` and removes any diagnostics or backoff from the previous attempt. The bot owns the lease and the diagnostics. The site can finish after the transaction commits.
 
 | Site operation | Design write | Discord behavior |
 | --- | --- | --- |
@@ -24,11 +24,13 @@ await db.collection("discord_sync").updateOne(
 
 Use a non-empty array of archive forum ID strings in `channel_ids`. The first forum is primary. Keep the same post ID through moves and updates. For forums that require tags, include one or more of each forum's own IDs in the existing `tags` array as `{id, name}` objects with string IDs. The bot assigns only the tags that belong to each forum. For new designs, omit `thread_id`. The bot maintains the primary thread ID in MongoDB and maps the other copies for Discord link lookups.
 
-The bot claims the queue row by clearing `pending` and setting a temporary lease. If another edit arrives during the run, the site's upsert sets `pending` again and the bot picks up the latest design on its next pass. A successful run deletes the queue row once it has consumed the pending work. Keep the bot's lease intact when enqueuing.
+The bot claims the queue row by clearing `pending` and setting a temporary lease. If another edit arrives during the run, the site's upsert sets `pending` again while retaining the lease. The current worker releases its claim without clearing the new pending work. The next pass reads the latest design, so multiple edits can collapse into one Discord update. A successful run deletes the queue row only when `pending` is still false.
 
 ## Operations and recovery
 
 The worker scans on startup, wakes on queue inserts or newly set pending work, and polls every 30 seconds for missed notifications and due retries. Thread IDs, render message IDs, and in-flight Discord POSTs are recorded by forum in `archive_identities.discord_sync`. Keep those identity records after queue cleanup.
+
+`#bot-logs` gets one summary per completed create, update, move, or delete, plus alerts for `failed` and `needs_review` jobs. Routine retries go to the bot process logs. The bot records the last completed sync in `archive_identities.discord_sync_applied` so a retry can identify which operation finished.
 
 If a create response is lost, the worker searches that forum for the bot-authored starter with the recorded marker. It adopts a match. An unresolved result leaves the job in `needs_review` with an error in the queue and bot logs. Verify the recorded forum and marker before repairing the journal. If the thread exists and becomes accessible, enqueuing again lets the bot adopt it. Clear the attempt only after confirming that no thread was created and no original request is still in flight. The same recovery rule applies to an unresolved reply.
 

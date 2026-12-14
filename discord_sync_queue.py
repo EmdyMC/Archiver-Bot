@@ -57,12 +57,13 @@ class DiscordSyncQueue:
         consumed = {**claim, "pending": False}
         if status == "synced":
             if self.collection.delete_one(consumed).deleted_count:
-                return
+                return True
         elif status != "superseded":
             fields = {"status": status, "error": str(error)[:500], "pending": retry_after is not None}
             if retry_after is not None:
                 fields["retry_at"] = datetime.now(timezone.utc) + timedelta(seconds=retry_after)
             if self.collection.update_one(consumed, {"$set": fields, "$unset": {"lease": ""}}).matched_count:
-                return
+                return True
         # The site queued another edit during delivery. Leave its pending flag set.
         self.collection.update_one(claim, {"$unset": {"lease": ""}})
+        return False

@@ -59,7 +59,7 @@ class ArchiveStore:
             self.discord_sync.touch(job, current=True, session=session)
             identity = self.identities.find_one({"_id": post_id}, session=session) or {}
             if "discord_sync" in identity:
-                return identity["discord_sync"]
+                return identity["discord_sync"], identity.get("discord_sync_applied")
 
             copies = {}
             for alias in self.crossposts(post_id, session):
@@ -73,10 +73,16 @@ class ArchiveStore:
                     raise ArchiveError(f"Multiple existing Discord threads are indexed for forum {forum_id}.")
                 copies.setdefault(forum_id, {"thread_id": thread_id})
 
+            forum_ids = list(copies)
+            if legacy_thread:
+                forum_ids.remove(legacy_thread[0])
+                forum_ids.insert(0, legacy_thread[0])
+            applied = {"forum_ids": forum_ids}
             self.identities.update_one({"_id": post_id}, {
-                "$set": {"discord_sync": copies}, "$setOnInsert": {"status": "unindexed"},
+                "$set": {"discord_sync": copies, "discord_sync_applied": applied},
+                "$setOnInsert": {"status": "unindexed"},
             }, upsert=True, session=session)
-            return copies
+            return copies, applied
 
         return self.transaction(prepare)
 
@@ -110,8 +116,9 @@ class ArchiveStore:
             "$setOnInsert": {"tags": []},
         }, upsert=True, session=session)
 
-    def set_discord_primary(self, job, forum_ids, copies):
+    def set_discord_primary(self, job, forum_ids, copies, *, render_hash):
         post_id = job["_id"]
+        applied = {"forum_ids": forum_ids, "render_hash": render_hash}
 
         def set_primary(session):
             self.discord_sync.touch(job, current=True, session=session)
@@ -120,7 +127,7 @@ class ArchiveStore:
                 thread_id = copies[forum_id]["thread_id"]
                 self.identities.update_one({"_id": post_id}, {
                     "$set": {"thread_id": thread_id, "channel_id": forum_id, "guild_id": str(ARCHIVE_GUILD_ID),
-                             "status": "active"},
+                             "status": "active", "discord_sync_applied": applied},
                     "$unset": {"former_thread_id": ""},
                 }, session=session)
                 self.designs.update_one({"post_id": post_id}, {"$set": {"thread_id": thread_id}}, session=session)
@@ -129,7 +136,8 @@ class ArchiveStore:
                     self.record_discord_alias(post_id, also_in, copies[also_in], session)
             else:
                 self.identities.update_one({"_id": post_id}, {
-                    "$set": {"status": "deleted"}, "$unset": {"thread_id": "", "channel_id": "", "former_thread_id": ""},
+                    "$set": {"status": "deleted", "discord_sync_applied": applied},
+                    "$unset": {"thread_id": "", "channel_id": "", "former_thread_id": ""},
                 }, session=session)
                 self.designs.update_one({"post_id": post_id}, {"$unset": {"thread_id": ""}}, session=session)
 
