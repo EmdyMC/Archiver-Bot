@@ -1,4 +1,4 @@
-"""One-time database setup and post ID backfill for archive restores."""
+"""One-time database setup and backfill of legacy archive post IDs."""
 
 import json
 import os
@@ -26,7 +26,10 @@ def migrate_archive(store):
     store.aliases.create_index("post_id")
     store.aliases.create_index([("guild_id", 1), ("channel_id", 1)])
     store.operations.create_index([("kind", 1), ("thread_id", 1)])
-    store.designs.create_index("thread_id", unique=True)
+    store.designs.create_index(
+        "thread_id", name="thread_id_unique_string", unique=True,
+        partialFilterExpression={"thread_id": {"$type": "string"}},
+    )
     # Permit legacy documents without a post ID during backfill.
     store.designs.create_index(
         "post_id", unique=True, partialFilterExpression={"post_id": {"$exists": True}},
@@ -80,10 +83,9 @@ def backfill_design(store, row):
             {"$set": {"thread_id": thread_id, "channel_id": str(channels[0]), "status": "active"}},
             upsert=True, session=session,
         )
-        if store.designs.update_one(
+        store.designs.update_one(
             {"_id": row["_id"], "post_id": {"$exists": False}}, {"$set": {"post_id": post_id}}, session=session,
-        ).modified_count:
-            store.mark_dirty(post_id, session)
+        )
 
     store.transaction(backfill)
 
@@ -96,7 +98,7 @@ def main():
     store = ArchiveStore(uri)
     try:
         if migrate_archive(store):
-            print("Archive database setup complete. Run /parse_archive to sync Discord and populate crossposts.")
+            print("Archive database setup complete. The site can queue Discord sync work.")
         else:
             print("The archive database schema is already current.")
     finally:

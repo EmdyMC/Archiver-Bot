@@ -1,0 +1,450 @@
+"""Apply the site's archive publication requests to Discord."""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+from threading import Event
+
+import aiohttp
+from bson import ObjectId
+import discord
+from pymongo.errors import PyMongoError
+
+from archive_ids import MAX_ARCHIVE_ID, post_website_url
+from archive_store import ArchiveError
+from constants import ARCHIVE_CATEGORIES, ARCHIVE_GUILD_ID
+from discord_sync_queue import JOB_SECONDS, POLL_SECONDS, SyncClaimLost
+from manual_measurements import load_manual_measurements
+
+
+logger = logging.getLogger(__name__)
+NO_MENTIONS = discord.AllowedMentions.none()
+
+
+class NeedsReview(ArchiveError):
+    pass
+
+
+class RetryLater(Exception):
+    def __init__(self, message, seconds=POLL_SECONDS):
+        super().__init__(message)
+        self.seconds = seconds
+
+
+class PostRejected(ArchiveError):
+    """Discord confirmed that a one-shot POST did not create anything."""
+
+
+class DiscordSyncWorker:
+    def __init__(self, parser, render):
+        self.parser = parser
+        self.bot = parser.bot
+        self.render = render
+        self.wake = asyncio.Event()
+
+    @property
+    def queue(self):
+        return self.parser.store.discord_sync
+
+    async def run(self):
+        await self.bot.wait_until_ready()
+        watcher = asyncio.create_task(self.watch())
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
+                while not self.bot.is_closed():
+                    self.wake.clear()
+                    try:
+                        await self.parser.ensure_database()
+                        while not self.bot.is_closed():
+                            job = await asyncio.to_thread(self.queue.claim)
+                            if job is None:
+                                break
+                            await self.apply(job, http)
+                    except Exception:
+                        logger.exception("Could not process the Discord archive queue")
+                    try:
+                        await asyncio.wait_for(self.wake.wait(), POLL_SECONDS)
+                    except TimeoutError:
+                        pass
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+    async def watch(self):
+        loop = asyncio.get_running_loop()
+        while not self.bot.is_closed():
+            stop = Event()
+            task = None
+            try:
+                await self.parser.ensure_database()
+                task = asyncio.create_task(asyncio.to_thread(self.watch_until_stopped, loop, stop))
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                stop.set()
+                if task is not None:
+                    await asyncio.gather(task, return_exceptions=True)
+                raise
+            except (ArchiveError, PyMongoError):
+                logger.warning("Discord archive change stream unavailable. Polling the queue.", exc_info=True)
+            await asyncio.sleep(POLL_SECONDS)
+
+    def watch_until_stopped(self, loop, stop):
+        with self.queue.watch() as stream:
+            # Scan after each subscription as well as on startup. The queue holds
+            # every outstanding request, including changes between subscriptions.
+            loop.call_soon_threadsafe(self.wake.set)
+            while not stop.is_set() and stream.alive:
+                change = stream.try_next()
+                if change is None:
+                    continue
+                fields = change.get("updateDescription", {}).get("updatedFields", {})
+                if change["operationType"] != "update" or fields.get("pending") is True:
+                    loop.call_soon_threadsafe(self.wake.set)
+
+    async def apply(self, job, http):
+        status, error, retry_after = "synced", None, None
+        try:
+            async with asyncio.timeout(JOB_SECONDS):
+                await self.reconcile(job, http)
+        except SyncClaimLost:
+            status = "superseded"
+        except NeedsReview as exc:
+            status, error = "needs_review", exc
+        except RetryLater as exc:
+            status, error, retry_after = "retrying", exc, exc.seconds
+        except (TimeoutError, PyMongoError, aiohttp.ClientError, discord.DiscordServerError) as exc:
+            status, error, retry_after = "retrying", exc, POLL_SECONDS
+        except (ArchiveError, ValueError, discord.HTTPException) as exc:
+            status, error = "failed", exc
+        except Exception as exc:
+            logger.exception("Discord sync failed for post %s", job["_id"])
+            status, error = "failed", f"Unexpected {type(exc).__name__}. Check the bot logs."
+        await asyncio.to_thread(self.queue.release, job, status, error=error, retry_after=retry_after)
+        self.parser.post_titles_changed.set()
+        if error is not None:
+            logger.warning("Discord sync for post %s is %s: %s", job["_id"], status, error)
+
+    async def save_copy(self, job, forum_id, copy, *, current=False, bind=False, remove=(), **fields):
+        updated = {**copy, **fields}
+        for name in remove:
+            updated.pop(name, None)
+        await self.parser.db("write_discord_copy", job, forum_id, updated, current=current, bind=bind)
+        copy.clear()
+        copy.update(updated)
+
+    async def reconcile(self, job, http):
+        post_id = job["_id"]
+        if not isinstance(post_id, int) or isinstance(post_id, bool) or not 0 < post_id <= MAX_ARCHIVE_ID:
+            raise ArchiveError("Expected a positive numeric archive post ID.")
+
+        design = await self.parser.db("design", post_id)
+        identity = await self.parser.db("identity", post_id) or {}
+        copies = identity.get("discord_sync")
+        if copies is None:
+            legacy_thread = await self.legacy_thread(identity, design)
+            copies = await self.parser.db("prepare_discord_copies", job, legacy_thread)
+
+        destinations = {}
+        if design and design.get("is_deleted") is not True:
+            destinations = await self.destinations(design, copies)
+            measurements = load_manual_measurements()
+            views = self.render_design(design, measurements)
+            obsolete_threads = [copy["thread_id"] for forum_id, copy in copies.items()
+                                if forum_id not in destinations and copy.get("thread_id")]
+            if obsolete_threads:
+                payload = json.dumps([view.to_components() for view in views])
+                for thread_id in obsolete_threads:
+                    if re.search(rf"(?:cdn\.discordapp\.com|media\.discordapp\.net|cdn\.tmcc\.dev)/attachments/{thread_id}/",
+                                 payload):
+                        raise NeedsReview(f"Move the design's attachments out of Discord thread {thread_id} before removing it.")
+
+        # Recover any thread creation that was interrupted before its ID was saved,
+        # even if that forum has since been removed from the design.
+        for forum_id, copy in copies.items():
+            if attempt := copy.get("create_attempt"):
+                thread = await self.recover_thread(attempt)
+                await self.save_copy(job, forum_id, copy, bind=True, remove=("create_attempt",),
+                                     thread_id=str(thread.id))
+
+        for forum_id, (forum, tags) in destinations.items():
+            copy = copies.setdefault(forum_id, {})
+            if thread_id := copy.get("thread_id"):
+                thread = await self.mapped_thread(thread_id, forum_id)
+                if thread is None:
+                    raise NeedsReview(f"Mapped Discord thread {thread_id} is missing. Verify the mapping before recreating it.")
+            else:
+                thread = await self.create_thread(job, forum, design["title"], tags, copy, http)
+            await self.render_thread(job, thread, design, tags, measurements, copy, http)
+
+        # A move creates and renders all destinations before removing former copies.
+        for forum_id in copies.keys() - destinations.keys():
+            copy = copies[forum_id]
+            thread_id = copy.get("thread_id")
+            if thread_id and (thread := await self.mapped_thread(thread_id, forum_id)):
+                await asyncio.to_thread(self.queue.touch, job, current=True)
+                try:
+                    await thread.delete(reason=f"Site archive sync removed post {post_id} from this forum")
+                except discord.NotFound as exc:
+                    if exc.code != 10003:
+                        raise
+            await self.parser.db("write_discord_copy", job, forum_id, None)
+
+        await self.parser.db("set_discord_primary", job, list(destinations), copies)
+
+    async def legacy_thread(self, identity, design):
+        thread_id = identity.get("thread_id")
+        if not thread_id and identity.get("status") != "deleted" and design:
+            thread_id = design.get("thread_id")
+        if not thread_id:
+            return None
+        forum_id = identity.get("channel_id")
+        if not forum_id:
+            thread = await self.parser.fetch_thread(thread_id)
+            if thread is None:
+                raise NeedsReview(f"Cannot determine the forum for legacy Discord thread {thread_id}.")
+            forum_id = thread.parent_id
+        return str(forum_id), str(thread_id)
+
+    async def mapped_thread(self, thread_id, forum_id):
+        if await self.parser.db("pending_write", thread_id):
+            raise NeedsReview(f"Finish the legacy Discord archive operation for thread {thread_id} before syncing it.")
+        thread = await self.parser.fetch_thread(thread_id)
+        if thread is not None:
+            self.check_forum(thread.parent)
+            if str(thread.parent_id) != forum_id:
+                raise NeedsReview(f"Discord thread {thread_id} belongs to a different forum.")
+        return thread
+
+    async def destinations(self, design, copies):
+        title = design.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title) > 100:
+            raise ArchiveError("The design title must be between 1 and 100 characters.")
+        channel_ids = design.get("channel_ids")
+        if (not isinstance(channel_ids, list) or not channel_ids
+                or any(not isinstance(forum_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", forum_id)
+                       or int(forum_id) >= 1 << 64
+                       for forum_id in channel_ids)):
+            raise ArchiveError("Set channel_ids to a non-empty list of archive forum ID strings.")
+        raw_tags = design.get("tags", design.get("source_tags", []))
+        if not isinstance(raw_tags, list):
+            raise ArchiveError("The design tags must be an array.")
+        destinations = {}
+        for forum_id in dict.fromkeys(channel_ids):
+            forum = await self.bot.fetch_channel(int(forum_id))
+            self.check_forum(forum)
+            tags = self.resolve_tags(forum, raw_tags)
+            if forum.flags.require_tag and not tags:
+                tags = self.resolve_tags(forum, copies.get(forum_id, {}).get("legacy_tags", []))
+                if not tags:
+                    raise ArchiveError(f"The archive forum {forum_id} requires a tag from that forum.")
+            destinations[forum_id] = (forum, tags)
+        return destinations
+
+    @staticmethod
+    def check_forum(forum):
+        if (not isinstance(forum, discord.ForumChannel) or forum.guild.id != ARCHIVE_GUILD_ID
+                or forum.category_id not in ARCHIVE_CATEGORIES):
+            raise ArchiveError("Choose a forum in the server's archive.")
+
+    @staticmethod
+    def resolve_tags(forum, raw_tags):
+        tags = {}
+        for raw in raw_tags:
+            value = str(raw.get("id", "")) if isinstance(raw, dict) else ""
+            tag = forum.get_tag(int(value)) if value.isdigit() else None
+            if tag is not None:
+                tags[tag.id] = tag
+        if len(tags) > 5:
+            raise ArchiveError(f"Provide up to five tags for forum {forum.id}.")
+        return list(tags.values())
+
+    def render_design(self, design, measurements, top_url=None):
+        if not isinstance(design.get("post_data"), dict) or not design["post_data"]:
+            raise ArchiveError("The design has no post_data to render.")
+        try:
+            return self.render(design, top_message_url=top_url, manual_measurements=measurements)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ArchiveError(f"Could not render post_data: {exc}") from exc
+
+    async def create_thread(self, job, forum, title, tags, copy, http):
+        forum_id = str(forum.id)
+        marker = f"{post_website_url(job['_id'])}\nDiscord publish {ObjectId()}"
+        attempt = {"forum_id": forum_id, "marker": marker, "started_at": datetime.now(timezone.utc)}
+        await self.save_copy(job, forum_id, copy, current=True, create_attempt=attempt)
+        result = await self.post_once(job, http, f"channels/{forum.id}/threads", {
+            "name": title, "applied_tags": [str(tag.id) for tag in tags],
+            "message": {"content": marker, "allowed_mentions": {"parse": []}},
+        }, forum_id, copy, "create_attempt")
+        thread_id = str(result["id"])
+        # Record the new thread before editing its starter or sending replies.
+        await self.save_copy(job, forum_id, copy, bind=True, remove=("create_attempt",), thread_id=thread_id)
+        thread = await self.mapped_thread(thread_id, forum_id)
+        if thread is None:
+            raise NeedsReview(f"Discord returned thread {thread_id} but it could not be found.")
+        return thread
+
+    async def recover_thread(self, attempt):
+        forum = await self.bot.fetch_channel(int(attempt["forum_id"]))
+        self.check_forum(forum)
+        cutoff = attempt["started_at"].replace(tzinfo=timezone.utc) - timedelta(minutes=5)
+        active = await forum.guild.active_threads()
+        for thread in active:
+            if thread.parent_id == forum.id and await self.matches_starter(thread, attempt, cutoff):
+                return thread
+        async for thread in forum.archived_threads(limit=None):
+            if thread.archive_timestamp and thread.archive_timestamp < cutoff:
+                break
+            if await self.matches_starter(thread, attempt, cutoff):
+                return thread
+        raise NeedsReview(f"Discord did not confirm thread creation in forum {forum.id}. Check the forum before retrying.")
+
+    async def matches_starter(self, thread, attempt, cutoff):
+        if thread.owner_id != self.bot.user.id or thread.created_at < cutoff:
+            return False
+        starter = await self.parser.starter(thread)
+        return starter is not None and starter.author.id == self.bot.user.id and starter.content == attempt["marker"]
+
+    async def render_thread(self, job, thread, design, tags, measurements, copy, http):
+        forum_id = str(thread.parent_id)
+        starter = await self.parser.starter(thread)
+        if starter is None or starter.author.id != self.bot.user.id:
+            raise NeedsReview("The existing forum starter must be owned by this bot to update it in place.")
+        if starter.attachments:
+            raise NeedsReview("The existing starter has attachments. Migrate its assets before converting it to Components V2.")
+        views = self.render_design(design, measurements, starter.jump_url)
+        payload = json.dumps([view.to_components() for view in views], sort_keys=True)
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        changes = {}
+        if thread.name != design["title"]:
+            changes["name"] = design["title"]
+        if {tag.id for tag in thread.applied_tags} != {tag.id for tag in tags}:
+            changes["applied_tags"] = tags
+        rerender = copy.get("render_hash") != digest or copy.get("reply_attempt")
+        if not changes and not rerender and not copy.get("rearchive"):
+            return
+        await asyncio.to_thread(self.queue.touch, job, current=True)
+        rearchive = thread.archived or copy.get("rearchive")
+        if thread.archived and (changes or rerender):
+            await self.save_copy(job, forum_id, copy, rearchive=True)
+            thread = await thread.edit(archived=False)
+        try:
+            if changes:
+                await thread.edit(**changes)
+            if rerender:
+                await self.edit_message(starter, views[0])
+                await self.render_replies(job, thread, views[1:], copy, http)
+                await self.save_copy(job, forum_id, copy, render_hash=digest)
+        finally:
+            if rearchive:
+                async with asyncio.timeout(10):
+                    if not thread.archived:
+                        await thread.edit(archived=True)
+                    await self.save_copy(job, forum_id, copy, remove=("rearchive",))
+
+    @staticmethod
+    async def edit_message(message, view):
+        await message.edit(view=view, content=None, embeds=[], attachments=[], allowed_mentions=NO_MENTIONS)
+
+    async def render_replies(self, job, thread, views, copy, http):
+        forum_id = str(thread.parent_id)
+        message_ids = list(copy.get("message_ids", []))
+        if attempt := copy.get("reply_attempt"):
+            after = discord.Object(id=discord.utils.time_snowflake(
+                attempt["started_at"].replace(tzinfo=timezone.utc) - timedelta(minutes=5),
+            ))
+            async for message in thread.history(limit=None, after=after):
+                if message.author.id == self.bot.user.id and message.content == attempt["marker"]:
+                    message_ids.append(str(message.id))
+                    await self.save_copy(job, forum_id, copy, remove=("reply_attempt",), message_ids=message_ids)
+                    break
+            else:
+                raise NeedsReview(f"Discord did not confirm a reply to thread {thread.id}. Check the thread before retrying.")
+
+        replies = []
+        for message_id in message_ids:
+            message = await self.fetch_reply(thread, message_id)
+            if message is not None:
+                self.check_reply(message)
+                replies.append(message)
+        live_ids = [str(message.id) for message in replies]
+        if live_ids != message_ids:
+            message_ids = live_ids
+            await self.save_copy(job, forum_id, copy, message_ids=message_ids)
+
+        for position, view in enumerate(views):
+            if position < len(replies):
+                message = replies[position]
+            else:
+                marker = f"Rendering archive post… ({ObjectId()})"
+                attempt = {"marker": marker, "started_at": datetime.now(timezone.utc)}
+                await self.save_copy(job, forum_id, copy, current=True, reply_attempt=attempt)
+                result = await self.post_once(job, http, f"channels/{thread.id}/messages", {
+                    "content": marker, "allowed_mentions": {"parse": []},
+                }, forum_id, copy, "reply_attempt")
+                message_id = str(result["id"])
+                message_ids.append(message_id)
+                await self.save_copy(job, forum_id, copy, remove=("reply_attempt",), message_ids=message_ids)
+                message = await self.fetch_reply(thread, message_id)
+                if message is None:
+                    raise RetryLater("The new Discord reply could not be fetched.")
+            self.check_reply(message)
+            await self.edit_message(message, view)
+
+        for message in replies[len(views):]:
+            try:
+                await message.delete()
+            except discord.NotFound as exc:
+                if exc.code != 10008:
+                    raise
+        if len(message_ids) > len(views):
+            await self.save_copy(job, forum_id, copy, message_ids=message_ids[:len(views)])
+
+    @staticmethod
+    async def fetch_reply(thread, message_id):
+        try:
+            return await thread.fetch_message(int(message_id))
+        except discord.NotFound as exc:
+            if exc.code == 10008:
+                return None
+            raise
+
+    def check_reply(self, message):
+        if message.author.id != self.bot.user.id or message.id == message.channel.id or message.attachments:
+            raise NeedsReview(f"Discord message {message.id} is unsafe to replace as an archive reply.")
+
+    async def post_once(self, job, http, path, payload, forum_id, copy, journal_field):
+        token = os.getenv("DISCORD_BOT_TOKEN")
+        if not token:
+            await self.save_copy(job, forum_id, copy, remove=(journal_field,))
+            raise PostRejected("DISCORD_BOT_TOKEN is unset.")
+        # discord.py retries some 5xx responses and connection resets by default.
+        # An ambiguous POST must return to the journal recovery path instead.
+        headers = {"Authorization": f"Bot {token}",
+                   "User-Agent": "DiscordBot (https://github.com/EmdyMC/Archiver-Bot, 1.0)"}
+        async with http.post(f"https://discord.com/api/v10/{path}", json=payload, headers=headers,
+                             allow_redirects=False) as response:
+            if 200 <= response.status < 300:
+                try:
+                    result = await response.json()
+                except (ValueError, aiohttp.ClientError) as exc:
+                    raise RetryLater("Discord returned an unreadable response to the archive write.") from exc
+                if not isinstance(result, dict) or not str(result.get("id", "")).isdigit():
+                    raise RetryLater("Discord did not return an ID for the archive write.")
+                return result
+            if response.status == 429 or response.status in {400, 401, 403, 404, 413}:
+                await self.save_copy(job, forum_id, copy, remove=(journal_field,))
+                if response.status == 429:
+                    try:
+                        seconds = float(response.headers.get("Retry-After", POLL_SECONDS))
+                    except ValueError:
+                        seconds = POLL_SECONDS
+                    if not math.isfinite(seconds):
+                        seconds = POLL_SECONDS
+                    raise RetryLater("Discord rate limited the archive write.", max(1, seconds))
+                raise PostRejected(f"Discord rejected the archive write (HTTP {response.status}).")
+            raise RetryLater(f"Discord did not confirm the archive write (HTTP {response.status}).")
