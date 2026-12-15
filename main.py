@@ -1,11 +1,14 @@
-import discord
-from discord.ext import commands
-from discord import app_commands
-from dotenv import load_dotenv
-import os 
 import asyncio
+import os
+from contextlib import AsyncExitStack
+
+import discord
+from aiohttp import web
+from discord import app_commands
+from discord.ext import commands
 
 from constants import ARCHIVE_GUILD_ID
+from http_api import create_http_app
 
 
 class MyBot(commands.Bot):
@@ -56,8 +59,13 @@ async def global_app_command_error(interaction: discord.Interaction, error: app_
             await utility_cog.log(title="An error occured", message=f"for command {command_name} run by {interaction.user.mention}: {error}", colour=discord.Color.red())
 
 async def main():
-    load_dotenv()
-    async with bot:
+    async with bot, AsyncExitStack() as services:
+        http_port = os.getenv("HTTP_PORT")
+        if http_port:
+            runner = web.AppRunner(create_http_app(bot))
+            await runner.setup()
+            services.push_async_callback(runner.cleanup)
+            await web.TCPSite(runner, "127.0.0.1", int(http_port)).start()
         await bot.start(os.getenv('DISCORD_BOT_TOKEN'))
 
 if __name__ == "__main__":

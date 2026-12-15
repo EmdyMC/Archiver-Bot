@@ -201,7 +201,7 @@ class DiscordSyncWorker:
                 old_forums = [primary, *(forum_id for forum_id in old_forums if forum_id != primary)]
 
         destinations = {}
-        if design and design.get("is_deleted") is not True:
+        if design and design.get("is_deleted") is not True and design.get("is_unpublished") is not True:
             destinations = await self.destinations(design, copies)
             measurements = load_manual_measurements()
             views = self.render_design(design, measurements)

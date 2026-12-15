@@ -1,9 +1,26 @@
-import discord
+import os
 import re
+
+import discord
+from dotenv import load_dotenv
+
+
+load_dotenv()
+
+
+def _discord_id(value: str, setting: str) -> int:
+    value = value.strip()
+    if re.fullmatch(r"[1-9][0-9]{0,19}", value):
+        discord_id = int(value)
+        if discord_id < 1 << 64:
+            return discord_id
+    raise ValueError(f"{setting} must contain positive Discord IDs.")
+
 
 # Constants
 
-ARCHIVE_GUILD_ID = 1161803566265143306
+_archive_guild = os.getenv("ARCHIVE_GUILD_ID", "").strip()
+ARCHIVE_GUILD_ID = _discord_id(_archive_guild, "ARCHIVE_GUILD_ID") if _archive_guild else 1161803566265143306
 MODERATOR_ID = 1161821342514036776
 ARCHIVER_ID = 1162049503503863808
 HELPER_ID = 1378983578251300934
@@ -19,7 +36,11 @@ BOT_DM_THREAD = 1473708689461477641
 FILE_LINK_DUMP_THREAD = 1315522702492172300
 MAIN_ARCHIVE_CATEGORIES = {1162047368917692460, 1162048271393505440, 1162047650355482777, 1162355688014622800, 1162094819875762236, 1173052495346552892} #Monsters, Creatures, Agriculture, Blocks&Items, Item processing, Infrastructure
 NICHE_ARCHIVE_CATEGORIES = {1362305250182172672} # Niche & Legacy
-ARCHIVE_CATEGORIES = MAIN_ARCHIVE_CATEGORIES | NICHE_ARCHIVE_CATEGORIES
+_archive_categories = os.getenv("ARCHIVE_CATEGORIES", "").strip()
+ARCHIVE_CATEGORIES = (
+    {_discord_id(category, "ARCHIVE_CATEGORIES") for category in _archive_categories.split(",")}
+    if _archive_categories else MAIN_ARCHIVE_CATEGORIES | NICHE_ARCHIVE_CATEGORIES
+)
 SUBMISSIONS_CHANNEL = 1161814713496256643
 SUBMISSIONS_TRACKER_CHANNEL = 1394308822926889060
 DEVELOPMENT_FORUM = 1420135695800074260

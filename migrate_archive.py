@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
 from pymongo.errors import OperationFailure
 
 from archive_store import ARCHIVE_SCHEMA_VERSION, ArchiveError, ArchiveStore
@@ -91,7 +90,6 @@ def backfill_design(store, row):
 
 
 def main():
-    load_dotenv()
     uri = os.getenv("MONGO_URI", "").strip()
     if not uri:
         raise SystemExit("MONGO_URI is unset.")

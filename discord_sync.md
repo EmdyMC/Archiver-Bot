@@ -21,10 +21,21 @@ await db.collection("discord_sync").updateOne(
 | Update | Save the revised design under the same `post_id`. | Update each existing thread in place. |
 | Move | Change `channel_ids` under the same `post_id`. | Render in added forums first, then delete threads from removed forums, along with their discussion. A move goes to review if the design still uses an attachment hosted in a thread it would remove. |
 | Delete | Delete the design row or set `is_deleted: true`. | Delete all of its mapped Discord threads and clear the active mappings. |
+| Unpublish or restore as draft | Set `is_unpublished: true`. | Delete any mapped Discord threads and clear the active mappings. |
 
 Use a non-empty array of archive forum ID strings in `channel_ids`. The first forum is primary. Keep the same post ID through moves and updates. For forums that require tags, include one or more of each forum's own IDs in the existing `tags` array as `{id, name}` objects with string IDs. The bot assigns only the tags that belong to each forum. For new designs, omit `thread_id`. The bot maintains the primary thread ID in MongoDB and maps the other copies for Discord link lookups.
 
 The bot claims the queue row by clearing `pending` and setting a temporary lease. If another edit arrives during the run, the site's upsert sets `pending` again while retaining the lease. The current worker releases its claim without clearing the new pending work. The next pass reads the latest design, so multiple edits can collapse into one Discord update. A successful run deletes the queue row only when `pending` is still false.
+
+## HTTP API
+
+Set `HTTP_PORT=8080` before starting the bot to enable the API on `127.0.0.1`.
+
+### Discord preview
+
+The site backend can call `GET http://127.0.0.1:8080/render?post_id=36` from the same host. Pass the decimal `post_id` used by the sync queue.
+
+The response is the `plan_post` JSON. Use `messages` for the ordered Discord Components V2 payloads. Preview requests read the saved design without queueing work or calling Discord. Deleted and unpublished designs can be previewed as long as their `post_data` is still saved. The endpoint returns `400` for an invalid ID, `404` when the design or its `post_data` is missing or empty, `500` if rendering fails, and `503` if the database lookup is unavailable.
 
 ## Operations and recovery
 
@@ -39,6 +50,14 @@ Before deploying this version, let the old bot finish its pending `archive_opera
 The former Publish post action also offered an archive announcement and tagged the originating submission and pinned a link there. Those submission follow-ups were part of the removed Discord publish flow.
 
 ## MongoDB and bot setup
+
+Set these optional values in the bot's environment or `.env` file before starting it. Unset or blank values use the built-in TMCC settings.
+
+| Variable | Value |
+| --- | --- |
+| `ARCHIVE_GUILD_ID` | Discord server ID. Defaults to `1161803566265143306`. |
+| `ARCHIVE_CATEGORIES` | Comma-separated Discord category IDs. A value replaces the full list of built-in archive categories. |
+| `WEBSITE_URL` | Base URL for design links in `/find` and Discord previews. Defaults to `https://tmcc.dev`. |
 
 1. Use a replica set or sharded cluster with the existing archive schema and backfilled identities. Create the queue collection and index. The built-in `_id` index enforces one queue row per post.
 
