@@ -1,6 +1,7 @@
 """Apply the site's archive publication requests to Discord."""
 
 import asyncio
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -222,6 +223,7 @@ class DiscordSyncWorker:
                 await self.save_copy(job, forum_id, copy, bind=True, remove=("create_attempt",),
                                      thread_id=str(thread.id))
 
+        legacy_reply_texts = (identity.get("source_messages") or ())[1:]
         updated = False
         for forum_id, (forum, tags) in destinations.items():
             copy = copies.setdefault(forum_id, {})
@@ -231,7 +233,8 @@ class DiscordSyncWorker:
                     raise NeedsReview(f"Mapped Discord thread {thread_id} is missing. Verify the mapping before recreating it.")
             else:
                 thread = await self.create_thread(job, forum, design["title"], tags, copy, http)
-            if await self.render_thread(job, thread, design, tags, measurements, copy, http):
+            legacy_replies = legacy_reply_texts if str(thread.id) == identity.get("thread_id") else ()
+            if await self.render_thread(job, thread, design, tags, measurements, copy, http, legacy_replies):
                 updated = True
 
         # A move creates and renders all destinations before removing former copies.
@@ -387,7 +390,7 @@ class DiscordSyncWorker:
         starter = await self.parser.starter(thread)
         return starter is not None and starter.author.id == self.bot.user.id and starter.content == attempt["marker"]
 
-    async def render_thread(self, job, thread, design, tags, measurements, copy, http):
+    async def render_thread(self, job, thread, design, tags, measurements, copy, http, legacy_replies=()):
         forum_id = str(thread.parent_id)
         starter = await self.parser.starter(thread)
         if starter is None or starter.author.id != self.bot.user.id:
@@ -397,6 +400,8 @@ class DiscordSyncWorker:
         views = self.render_design(design, measurements, starter.jump_url)
         payload = json.dumps([view.to_components() for view in views], sort_keys=True)
         digest = hashlib.sha256(payload.encode()).hexdigest()
+        if legacy_replies and not copy.get("legacy_replies_checked"):
+            await self.adopt_legacy_replies(job, thread, copy, legacy_replies)
         changes = {}
         if thread.name != design["title"]:
             changes["name"] = design["title"]
@@ -424,6 +429,32 @@ class DiscordSyncWorker:
                         await thread.edit(archived=True)
                     await self.save_copy(job, forum_id, copy, remove=("rearchive",))
         return bool(changes or rerender)
+
+    async def adopt_legacy_replies(self, job, thread, copy, legacy_replies):
+        expected = Counter(legacy_replies)
+        matches = defaultdict(list)
+        async for message in thread.history(limit=None, after=discord.Object(id=thread.id)):
+            if (message.content in expected and message.author.id == self.bot.user.id
+                    and message.type == discord.MessageType.default and not message.attachments
+                    and not message.components and not any(embed.type == "rich" for embed in message.embeds)):
+                matches[message.content].append(str(message.id))
+
+        # Extra identical messages make it unclear which copies belong to the post.
+        legacy_ids = {
+            message_id
+            for content, ids in matches.items()
+            if len(ids) <= expected[content]
+            for message_id in ids
+        }
+        tracked_ids = set(copy.get("message_ids", []))
+        forum_id = str(thread.parent_id)
+        if legacy_ids <= tracked_ids:
+            await self.save_copy(job, forum_id, copy, current=True, legacy_replies_checked=True)
+            return
+
+        # Journal the IDs before editing or deleting them, even when the render is unchanged.
+        await self.save_copy(job, forum_id, copy, current=True, remove=("render_hash",),
+                             legacy_replies_checked=True, message_ids=sorted(tracked_ids | legacy_ids, key=int))
 
     @staticmethod
     async def edit_message(message, view):
