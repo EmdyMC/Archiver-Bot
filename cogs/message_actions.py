@@ -202,25 +202,38 @@ class MessageActions(commands.Cog):
             return source
         return None
 
-    async def archive_reply_mention(self, message: discord.Message) -> str | None:
-        reference = message.reference
-        if reference is None or reference.message_id is None or not message.mentions:
-            return None
+    async def highlight_archive_reply(
+        self, replacement: discord.Message, original: discord.Message, links_text: str,
+    ) -> None:
+        reference = original.reference
+        if reference is None or reference.message_id is None or not original.mentions:
+            return
         target = reference.resolved or reference.cached_message
         if isinstance(target, discord.DeletedReferencedMessage):
-            return None
+            return
         try:
             if target is None:
-                target = await message.channel.fetch_message(reference.message_id)
+                target = await original.channel.fetch_message(reference.message_id)
+            # Discord includes automatic reply mentions in the original message's mentions.
+            if not any(user.id == target.author.id for user in original.mentions):
+                return
+
+            mention = target.author.mention
+            content = f"{links_text}\n{mention}"
+            fields = {"content": content}
+            if len(content) > DISCORD_CHAR_LIMIT:
+                fields = {"content": mention, "embed": discord.Embed(description=links_text)}
+            # A mention added on edit gives the recipient the highlight without a new ping.
+            await replacement.edit(
+                **fields,
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, roles=False, users=[target.author], replied_user=False,
+                ),
+            )
         except discord.NotFound:
-            return None
+            return
         except discord.HTTPException:
-            logger.warning("Could not resolve archive reply target for message %s", message.id, exc_info=True)
-            return None
-        # Discord includes automatic reply mentions in the original message's mentions.
-        if any(user.id == target.author.id for user in message.mentions):
-            return target.author.mention
-        return None
+            logger.warning("Could not highlight archive reply %s", replacement.id, exc_info=True)
 
     async def replace_archive_share(self, message: discord.Message) -> bool:
         guild_id = message.guild.id
@@ -285,12 +298,11 @@ class MessageActions(commands.Cog):
             )
         utility_cog = self.bot.get_cog("Utility")
         links_text = "\n".join(urls)
-        mention = await self.archive_reply_mention(message) if reply is not None else None
-        content = f"{links_text}\n{mention}" if mention else links_text
+        content = links_text
         embed = None
         if len(content) > DISCORD_CHAR_LIMIT:
             embed = discord.Embed(description=links_text)
-            content = mention
+            content = None
 
         replacement = None
         try:
@@ -300,6 +312,8 @@ class MessageActions(commands.Cog):
             )
             if delete_original:
                 await message.delete()
+            if reply is not None:
+                await self.highlight_archive_reply(replacement, message, links_text)
         except discord.HTTPException as error:
             action = "delete the original message" if replacement is not None else "send the archive links"
             if replacement is not None:
