@@ -203,14 +203,20 @@ class MessageActions(commands.Cog):
         return None
 
     async def highlight_archive_reply(
-        self, replacement: discord.Message, reference: discord.MessageReference, links_text: str,
+        self, replacement: discord.Message, original: discord.Message, links_text: str,
     ) -> None:
+        reference = original.reference
+        if reference is None or reference.message_id is None or not original.mentions:
+            return
         target = reference.resolved or reference.cached_message
-        if isinstance(target, discord.DeletedReferencedMessage) or reference.message_id is None:
+        if isinstance(target, discord.DeletedReferencedMessage):
             return
         try:
             if target is None:
                 target = await replacement.channel.fetch_message(reference.message_id)
+            # Discord includes automatic reply mentions in the original message's mentions.
+            if not any(user.id == target.author.id for user in original.mentions):
+                return
             mention = target.author.mention
             content = f"{links_text}\n{mention}"
             fields = {"content": content}
@@ -289,13 +295,9 @@ class MessageActions(commands.Cog):
                 message_id=reference.message_id, channel_id=reference.channel_id,
                 guild_id=reference.guild_id, fail_if_not_exists=False,
             )
-        allowed_mentions = discord.AllowedMentions(
-            everyone=False, roles=False, users=[message.author] if is_forward else False,
-            replied_user=False,
-        )
         utility_cog = self.bot.get_cog("Utility")
         links_text = "\n".join(urls)
-        content = f"{links_text} {message.author.mention}" if is_forward else links_text
+        content = links_text
         embed = None
         if len(content) > DISCORD_CHAR_LIMIT:
             embed = discord.Embed(description=links_text)
@@ -304,12 +306,13 @@ class MessageActions(commands.Cog):
         replacement = None
         try:
             replacement = await message.channel.send(
-                content, embed=embed, reference=reply, allowed_mentions=allowed_mentions, silent=reply is not None,
+                content, embed=embed, reference=reply,
+                allowed_mentions=discord.AllowedMentions.none(), silent=reply is not None,
             )
             if delete_original:
                 await message.delete()
             if reply is not None:
-                await self.highlight_archive_reply(replacement, reference, links_text)
+                await self.highlight_archive_reply(replacement, message, links_text)
         except discord.HTTPException as error:
             action = "delete the original message" if replacement is not None else "send the archive links"
             if replacement is not None:
