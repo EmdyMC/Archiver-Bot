@@ -219,7 +219,7 @@ class MessageActions(commands.Cog):
                 return
 
             mention = target.author.mention
-            content = f"{links_text}\n{mention}"
+            content = f"{links_text} {mention}"
             fields = {"content": content}
             if len(content) > DISCORD_CHAR_LIMIT:
                 fields = {"content": mention, "embed": discord.Embed(description=links_text)}
