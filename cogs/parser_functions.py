@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 from pymongo.errors import PyMongoError
 
-from archive_ids import decode_post_id, post_website_url
+from archive_ids import decode_post_id, encode_post_id, post_website_url
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES
 from discord_sync import DiscordSyncWorker
@@ -199,9 +199,21 @@ class Parser(commands.Cog):
 
     @find.autocomplete("design")
     async def find_autocomplete(self, interaction: discord.Interaction, current: str):
+        post_ids = [post_id for post_id, _ in self.post_titles.search(current)]
+        if not post_ids:
+            return []
+        try:
+            async with asyncio.timeout(2):
+                await self.ensure_database()
+                designs = await self.db("website_designs_for_ids", [decode_post_id(post_id) for post_id in post_ids])
+        except (ArchiveError, PyMongoError, TimeoutError):
+            logger.warning("Could not verify archive autocomplete results", exc_info=True)
+            return []
+
+        titles = {encode_post_id(design["post_id"]): design["title"] for design in designs}
         return [
-            app_commands.Choice(name=f"{post_id} | {title}"[:100], value=post_id)
-            for post_id, title in self.post_titles.search(current)
+            app_commands.Choice(name=f"{post_id} | {titles[post_id]}"[:100], value=post_id)
+            for post_id in post_ids if post_id in titles
         ]
 
 async def setup(bot):

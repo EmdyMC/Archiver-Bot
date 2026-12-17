@@ -98,6 +98,14 @@ class ArchiveStore:
                 self.identities.update_one({"_id": post_id}, {"$unset": {path: ""}}, session=session)
                 if thread_id:
                     self.aliases.delete_one({"_id": thread_id, "post_id": post_id}, session=session)
+                    self.identities.update_one(
+                        {"_id": post_id, "thread_id": thread_id},
+                        {"$unset": {"thread_id": "", "channel_id": ""}}, session=session,
+                    )
+                    self.designs.update_one(
+                        {"post_id": post_id, "thread_id": thread_id},
+                        {"$unset": {"thread_id": ""}}, session=session,
+                    )
             else:
                 self.identities.update_one({"_id": post_id}, {"$set": {path: copy}}, session=session)
                 if bind:
@@ -150,10 +158,17 @@ class ArchiveStore:
                 {"_id": 0, "post_id": 1, "title": 1},
             )
 
+    def website_designs_for_ids(self, post_ids):
+        with timeout(1.5):
+            return self._find_website_designs(
+                {"post_id": {"$in": post_ids}}, {"_id": 0, "post_id": 1, "title": 1},
+            )
+
     def _find_website_designs(self, match, projection):
         criteria = {
             **match,
             "is_deleted": {"$ne": True},
+            "is_unpublished": {"$ne": True},
             "title": {"$type": "string", "$ne": ""},
         }
         return list(self.designs.find(criteria, projection))

@@ -19,23 +19,28 @@ await db.collection("discord_sync").updateOne(
 | --- | --- | --- |
 | Create | Save `post_id`, `title`, `post_data`, and `channel_ids`. | Publish the full rendered post to every listed archive forum. |
 | Update | Save the revised design under the same `post_id`. | Update each existing thread in place. |
-| Move | Change `channel_ids` under the same `post_id`. | Render in added forums first, then delete threads from removed forums, along with their discussion. A move goes to review if the design still uses an attachment hosted in a thread it would remove. |
+| Move | Change `channel_ids` under the same `post_id`. | Render in added forums first, then delete threads from removed forums, along with their discussion. Direct Discord attachment links from any of those threads hold the move for review. |
 | Delete | Delete the design row or set `is_deleted: true`. | Delete all of its mapped Discord threads and clear the active mappings. |
-| Unpublish or restore as draft | Set `is_unpublished: true`. | Delete any mapped Discord threads and clear the active mappings. |
+| Unpublish or restore as draft | Set `is_unpublished: true`. | Hide the design from bot lookups, delete its mapped threads, and clear the active mappings. Direct Discord attachment links from any of those threads hold the deletion for review. |
 
 Use a non-empty array of archive forum ID strings in `channel_ids`. The first forum is primary. Keep the same post ID through moves and updates. For forums that require tags, include one or more of each forum's own IDs in the existing `tags` array as `{id, name}` objects with string IDs. The bot assigns only the tags that belong to each forum. For new designs, omit `thread_id`. The bot maintains the primary thread ID in MongoDB and maps the other copies for Discord link lookups.
+
+Discord archive posts link to files. Use permanent file URLs such as `cdn.tmcc.dev` for links that need to survive a move or unpublish. Direct links to attachments hosted in Discord threads outside the removal are allowed.
 
 The bot claims the queue row by clearing `pending` and setting a temporary lease. If another edit arrives during the run, the site's upsert sets `pending` again while retaining the lease. The current worker releases its claim without clearing the new pending work. The next pass reads the latest design, so multiple edits can collapse into one Discord update. A successful run deletes the queue row only when `pending` is still false.
 
 ## HTTP API
 
-Set `HTTP_PORT=8080` before starting the bot to enable the API on `127.0.0.1`.
+Set `HTTP_PORT=8080` and set `HTTP_TOKEN` to a shared secret before starting the bot to enable the API on `127.0.0.1`. Configure the site backend to send `Authorization: Bearer <token>` with every request. Leave `HTTP_PORT` unset to disable the API. The bot exits at startup if the port is set and the token is missing.
 
 ### Discord preview
 
-The site backend can call `GET http://127.0.0.1:8080/render?post_id=36` from the same host. Pass the decimal `post_id` used by the sync queue.
+The site backend can call either endpoint from the same host.
 
-The response is the `plan_post` JSON. Use `messages` for the ordered Discord Components V2 payloads. Preview requests read the saved design without queueing work or calling Discord. Deleted and unpublished designs can be previewed as long as their `post_data` is still saved. The endpoint returns `400` for an invalid ID, `404` when the design or its `post_data` is missing or empty, `500` if rendering fails, and `503` if the database lookup is unavailable.
+- `GET /render?post_id=36` previews a saved design using the decimal `post_id` from the sync queue. Deleted and unpublished designs can be previewed as long as their `post_data` is still saved.
+- `POST /render` previews an unsaved draft. Send a JSON design object containing nonempty `post_data` and an optional positive integer `post_id`.
+
+Both endpoints return `plan_post` JSON. Use `messages` for the ordered Discord Components V2 payloads. Preview requests queue no work and make no Discord calls. The API returns `401` for a missing or invalid token, `400` for invalid input, and `500` if rendering fails. The saved preview also returns `404` when the design or its `post_data` is missing or empty and `503` if the database lookup is unavailable.
 
 ## Operations and recovery
 
@@ -44,6 +49,8 @@ The worker scans on startup, wakes on queue inserts or newly set pending work, a
 `#bot-logs` gets one summary per completed create, update, move, or delete, plus alerts for `failed` and `needs_review` jobs. Routine retries go to the bot process logs. The bot records the last completed sync in `archive_identities.discord_sync_applied` so a retry can identify which operation finished.
 
 If a create response is lost, the worker searches that forum for the bot-authored starter with the recorded marker. It adopts a match. An unresolved result leaves the job in `needs_review` with an error in the queue and bot logs. Verify the recorded forum and marker before repairing the journal. If the thread exists and becomes accessible, enqueuing again lets the bot adopt it. Clear the attempt only after confirming that no thread was created and no original request is still in flight. The same recovery rule applies to an unresolved reply.
+
+The bot records a deletion in `delete_pending` before calling Discord. A later sync finishes any unconfirmed deletion or clears the mapping if the thread is already gone. If a newer edit requests the same forum, the bot creates a replacement thread after clearing the old mapping. When Discord explicitly rejects a deletion, the bot clears `delete_pending` so a later publish can reuse the existing thread.
 
 Before deploying this version, let the old bot finish its pending `archive_operations` and check the existing primary and crosspost mappings. This version holds a sync for review if the thread still has a legacy operation. The bot reuses existing threads when their forums are still listed. It can convert a starter it authored with no attachments. Migrate starter assets first where necessary. On the next sync of a legacy primary post, the bot uses the saved `source_messages` to identify its old text replies and remove any that the new render no longer needs. For replies that cannot be matched to saved text, known bot-authored, attachment-free render replies can still be registered in that forum copy's `message_ids` in display order during a controlled migration. Exclude the starter and discussion.
 

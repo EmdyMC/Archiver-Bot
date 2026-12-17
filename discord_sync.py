@@ -26,6 +26,9 @@ from manual_measurements import load_manual_measurements
 
 logger = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
+DISCORD_ATTACHMENT_THREAD = re.compile(
+    r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)/attachments/([0-9]+)/", re.IGNORECASE,
+)
 
 
 class NeedsReview(ArchiveError):
@@ -202,18 +205,12 @@ class DiscordSyncWorker:
                 old_forums = [primary, *(forum_id for forum_id in old_forums if forum_id != primary)]
 
         destinations = {}
-        if design and design.get("is_deleted") is not True and design.get("is_unpublished") is not True:
+        views = []
+        retained_design = design and design.get("is_deleted") is not True
+        if retained_design and design.get("is_unpublished") is not True:
             destinations = await self.destinations(design, copies)
             measurements = load_manual_measurements()
             views = self.render_design(design, measurements)
-            obsolete_threads = [copy["thread_id"] for forum_id, copy in copies.items()
-                                if forum_id not in destinations and copy.get("thread_id")]
-            if obsolete_threads:
-                payload = json.dumps([view.to_components() for view in views])
-                for thread_id in obsolete_threads:
-                    if re.search(rf"(?:cdn\.discordapp\.com|media\.discordapp\.net|cdn\.tmcc\.dev)/attachments/{thread_id}/",
-                                 payload):
-                        raise NeedsReview(f"Move the design's attachments out of Discord thread {thread_id} before removing it.")
 
         # Recover any thread creation that was interrupted before its ID was saved,
         # even if that forum has since been removed from the design.
@@ -222,6 +219,22 @@ class DiscordSyncWorker:
                 thread = await self.recover_thread(attempt)
                 await self.save_copy(job, forum_id, copy, bind=True, remove=("create_attempt",),
                                      thread_id=str(thread.id))
+
+        deletions = {forum_id for forum_id, copy in copies.items() if copy.get("delete_pending")}
+        if retained_design:
+            removing = (copies.keys() - destinations.keys()) | deletions
+            removing_threads = {copies[forum_id].get("thread_id") for forum_id in removing} - {None}
+            if removing_threads:
+                payload = json.dumps([design.get("post_data"), *(view.to_components() for view in views)], default=str)
+                linked_threads = removing_threads.intersection(DISCORD_ATTACHMENT_THREAD.findall(payload))
+                if linked_threads:
+                    thread_id = min(linked_threads)
+                    raise NeedsReview(f"Replace direct Discord attachment links from thread {thread_id} before removing it.")
+
+        # Finish any committed deletion before recreating a copy requested by a newer edit.
+        for forum_id in sorted(deletions & destinations.keys()):
+            await self.remove_copy(job, forum_id, copies[forum_id])
+            del copies[forum_id]
 
         legacy_reply_texts = (identity.get("source_messages") or ())[1:]
         updated = False
@@ -241,17 +254,9 @@ class DiscordSyncWorker:
         removed_forums = dict.fromkeys(forum_id for forum_id in old_forums if forum_id not in destinations)
         for forum_id in sorted(copies.keys() - destinations.keys()):
             copy = copies[forum_id]
-            thread_id = copy.get("thread_id")
-            if thread_id:
+            if copy.get("thread_id"):
                 removed_forums[forum_id] = None
-            if thread_id and (thread := await self.mapped_thread(thread_id, forum_id)):
-                await asyncio.to_thread(self.queue.touch, job, current=True)
-                try:
-                    await thread.delete(reason=f"Site archive sync removed post {post_id} from this forum")
-                except discord.NotFound as exc:
-                    if exc.code != 10003:
-                        raise
-            await self.parser.db("write_discord_copy", job, forum_id, None)
+            await self.remove_copy(job, forum_id, copy)
 
         forum_ids = list(destinations)
         render_hash = None
@@ -276,6 +281,24 @@ class DiscordSyncWorker:
             return None
         return SyncResult(action, design["title"], tuple(copies[key]["thread_id"] for key in forum_ids),
                           tuple(removed_forums))
+
+    async def remove_copy(self, job, forum_id, copy):
+        thread_id = copy.get("thread_id")
+        if thread_id and (thread := await self.mapped_thread(thread_id, forum_id)):
+            if copy.get("delete_pending"):
+                await asyncio.to_thread(self.queue.touch, job)
+            else:
+                await self.save_copy(job, forum_id, copy, current=True, delete_pending=True)
+            try:
+                await thread.delete(reason=f"Site archive sync removed post {job['_id']} from this forum")
+            except discord.NotFound as exc:
+                if exc.code != 10003:
+                    raise
+            except discord.HTTPException as exc:
+                if exc.status in {400, 401, 403, 405}:
+                    await self.save_copy(job, forum_id, copy, remove=("delete_pending",))
+                raise
+        await self.parser.db("write_discord_copy", job, forum_id, None)
 
     async def legacy_thread(self, identity, design):
         thread_id = identity.get("thread_id")
