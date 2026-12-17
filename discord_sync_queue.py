@@ -1,9 +1,10 @@
 """Durable coordination for site-managed Discord posts."""
 
 from datetime import datetime, timedelta, timezone
+from itertools import batched
 
 from bson import ObjectId
-from pymongo import ReturnDocument
+from pymongo import ReturnDocument, UpdateOne
 
 
 POLL_SECONDS = 30
@@ -26,6 +27,19 @@ class DiscordSyncQueue:
 
     def contains(self, post_id, session=None):
         return self.collection.find_one({"_id": post_id}, {"_id": 1}, session=session) is not None
+
+    def request_render(self, post_ids):
+        update = {
+            "$set": {"pending": True, "force_render_id": ObjectId()},
+            "$unset": {"retry_at": "", "error": "", "status": ""},
+        }
+        queued = 0
+        for batch in batched(post_ids, 500):
+            result = self.collection.bulk_write(
+                [UpdateOne({"_id": post_id}, update, upsert=True) for post_id in batch], ordered=False,
+            )
+            queued += result.matched_count + result.upserted_count
+        return queued
 
     def claim(self):
         now = datetime.now(timezone.utc)
@@ -60,9 +74,12 @@ class DiscordSyncQueue:
                 return True
         elif status != "superseded":
             fields = {"status": status, "error": str(error)[:500], "pending": retry_after is not None}
+            unset = {"lease": ""}
             if retry_after is not None:
                 fields["retry_at"] = datetime.now(timezone.utc) + timedelta(seconds=retry_after)
-            if self.collection.update_one(consumed, {"$set": fields, "$unset": {"lease": ""}}).matched_count:
+            elif "force_render_id" in job:
+                unset["force_render_id"] = ""
+            if self.collection.update_one(consumed, {"$set": fields, "$unset": unset}).matched_count:
                 return True
         # The site queued another edit during delivery. Leave its pending flag set.
         self.collection.update_one(claim, {"$unset": {"lease": ""}})

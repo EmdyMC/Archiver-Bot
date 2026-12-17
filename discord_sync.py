@@ -430,7 +430,9 @@ class DiscordSyncWorker:
             changes["name"] = design["title"]
         if {tag.id for tag in thread.applied_tags} != {tag.id for tag in tags}:
             changes["applied_tags"] = tags
-        rerender = copy.get("render_hash") != digest or copy.get("reply_attempt")
+        force_render_id = job.get("force_render_id")
+        force_render = force_render_id is not None and copy.get("force_render_id") != force_render_id
+        rerender = force_render or copy.get("render_hash") != digest or copy.get("reply_attempt")
         if not changes and not rerender and not copy.get("rearchive"):
             return False
         await asyncio.to_thread(self.queue.touch, job, current=True)
@@ -444,7 +446,10 @@ class DiscordSyncWorker:
             if rerender:
                 await self.edit_message(starter, views[0])
                 await self.render_replies(job, thread, views[1:], copy, http)
-                await self.save_copy(job, forum_id, copy, render_hash=digest)
+                fields = {"render_hash": digest}
+                if force_render:
+                    fields["force_render_id"] = force_render_id
+                await self.save_copy(job, forum_id, copy, **fields)
         finally:
             if rearchive:
                 async with asyncio.timeout(10):

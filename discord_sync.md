@@ -44,6 +44,8 @@ Both endpoints return `plan_post` JSON. Use `messages` for the ordered Discord C
 
 ## Operations and recovery
 
+Archivers and moderators can use `/sync_post` to queue a fresh Discord render by base-36 post ID or title. Use `/sync_archive` to queue every published design for Components V2 conversion or recovery after a major desync. Both commands force a render even when the saved render hash matches. They return once the queue is written, and the worker processes posts individually using the site as the source of truth. Verify the destination forums before a full conversion because a sync also applies any pending forum changes.
+
 The worker scans on startup, wakes on queue inserts or newly set pending work, and polls every 30 seconds for missed notifications and due retries. Thread IDs, render message IDs, and in-flight Discord POSTs are recorded by forum in `archive_identities.discord_sync`. Keep those identity records after queue cleanup.
 
 `#bot-logs` gets one summary per completed create, update, move, or delete, plus alerts for `failed` and `needs_review` jobs. Routine retries go to the bot process logs. The bot records the last completed sync in `archive_identities.discord_sync_applied` so a retry can identify which operation finished.

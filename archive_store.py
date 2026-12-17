@@ -151,6 +151,18 @@ class ArchiveStore:
 
         self.transaction(set_primary)
 
+    def request_discord_render(self, post_id=None):
+        ids = {"$type": ["int", "long"]}
+        if post_id is None:
+            ids.update({"$gt": 0, "$lte": MAX_ARCHIVE_ID})
+        else:
+            ids["$eq"] = post_id
+        published = self.designs.find({
+            "post_id": ids, "is_deleted": {"$ne": True}, "is_unpublished": {"$ne": True},
+        }, {"_id": 0, "post_id": 1})
+        with published:
+            return self.discord_sync.request_render(row["post_id"] for row in published)
+
     def website_designs(self, post_id=None):
         with timeout(1.5):
             return self._find_website_designs(

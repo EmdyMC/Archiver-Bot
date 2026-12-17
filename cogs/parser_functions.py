@@ -12,7 +12,7 @@ from pymongo.errors import PyMongoError
 
 from archive_ids import decode_post_id, encode_post_id, post_website_url
 from archive_store import ArchiveError, ArchiveStore
-from constants import ARCHIVE_CATEGORIES
+from constants import ARCHIVE_CATEGORIES, HIGHER_ROLES
 from discord_sync import DiscordSyncWorker
 from post_formatter import ACTION_ROW, BUTTON, MEDIA_GALLERY, SEPARATOR, TEXT_DISPLAY, plan_post
 from post_title_search import PostTitleSearch
@@ -197,7 +197,50 @@ class Parser(commands.Cog):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ping_user], replied_user=False),
         )
 
+    @app_commands.command(name="sync_post", description="Queue a fresh Discord render of one archive post")
+    @app_commands.describe(design="Enter a base-36 post ID or search by title")
+    @app_commands.guild_only()
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def sync_post(self, interaction: discord.Interaction, design: str):
+        try:
+            post_id = decode_post_id(design)
+        except ValueError:
+            await interaction.response.send_message("Invalid post selection.", ephemeral=True)
+            return
+        await self.queue_sync(interaction, post_id)
+
+    @app_commands.command(name="sync_archive", description="Queue a full Discord sync for archive conversion or recovery")
+    @app_commands.guild_only()
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def sync_archive(self, interaction: discord.Interaction):
+        await self.queue_sync(interaction)
+
+    async def queue_sync(self, interaction, post_id=None):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await self.ensure_database()
+            queued = await self.db("request_discord_render", post_id)
+        except ArchiveError as error:
+            await archive_error(interaction, error)
+            return
+        except PyMongoError:
+            logger.exception("Could not finish queuing the Discord sync request")
+            await interaction.edit_original_response(
+                content="The queue request could not be confirmed. Check the bot logs before retrying.",
+            )
+            return
+
+        if not queued:
+            content = "No published archive posts found." if post_id is None else "Published archive post not found."
+        elif post_id is None:
+            label = "post" if queued == 1 else "posts"
+            content = f"Queued a Discord sync for {queued:,} published archive {label}."
+        else:
+            content = f"Queued a Discord sync for post #{encode_post_id(post_id)}."
+        await interaction.edit_original_response(content=content)
+
     @find.autocomplete("design")
+    @sync_post.autocomplete("design")
     async def find_autocomplete(self, interaction: discord.Interaction, current: str):
         post_ids = [post_id for post_id, _ in self.post_titles.search(current)]
         if not post_ids:

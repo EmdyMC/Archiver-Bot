@@ -126,6 +126,8 @@ COMMANDS_LIST = '''
 **/tag_selector**: Set the tags of the current community forum post
 **Pin** *(App command)*: Pin the selected message
 ## Archiver commands:
+**/sync_post**: Queue a fresh Discord render of one published archive post
+**/sync_archive**: Queue a full Discord sync of published posts for conversion or recovery
 **/close_resolved**: Close resolved posts in community forums
 **/track**: Make a post in #submission-tracker for the submission post you are in
 **/tracker_list**: Resend the submission tracker list, clearing the older one
