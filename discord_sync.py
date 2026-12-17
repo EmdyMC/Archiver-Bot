@@ -341,11 +341,12 @@ class DiscordSyncWorker:
         for forum_id in dict.fromkeys(channel_ids):
             forum = await self.bot.fetch_channel(int(forum_id))
             self.check_forum(forum)
-            tags = self.resolve_tags(forum, raw_tags)
+            forum_tags = raw_tags
+            if "tags" not in design:
+                forum_tags = [*raw_tags, *copies.get(forum_id, {}).get("legacy_tags", [])]
+            tags = self.resolve_tags(forum, forum_tags)
             if forum.flags.require_tag and not tags:
-                tags = self.resolve_tags(forum, copies.get(forum_id, {}).get("legacy_tags", []))
-                if not tags:
-                    raise ArchiveError(f"The archive forum {forum_id} requires a tag from that forum.")
+                raise ArchiveError(f"The archive forum {forum_id} requires a tag from that forum.")
             destinations[forum_id] = (forum, tags)
         return destinations
 
@@ -435,7 +436,11 @@ class DiscordSyncWorker:
         rerender = force_render or copy.get("render_hash") != digest or copy.get("reply_attempt")
         if not changes and not rerender and not copy.get("rearchive"):
             return False
-        await asyncio.to_thread(self.queue.touch, job, current=True)
+        if rerender:
+            # A partial render must be retried even if the site reverts to the previous design.
+            await self.save_copy(job, forum_id, copy, current=True, remove=("render_hash",))
+        else:
+            await asyncio.to_thread(self.queue.touch, job, current=True)
         rearchive = thread.archived or copy.get("rearchive")
         if thread.archived and (changes or rerender):
             await self.save_copy(job, forum_id, copy, rearchive=True)

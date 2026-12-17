@@ -23,7 +23,7 @@ await db.collection("discord_sync").updateOne(
 | Delete | Delete the design row or set `is_deleted: true`. | Delete all of its mapped Discord threads and clear the active mappings. |
 | Unpublish or restore as draft | Set `is_unpublished: true`. | Hide the design from bot lookups, delete its mapped threads, and clear the active mappings. Direct Discord attachment links from any of those threads hold the deletion for review. |
 
-Use a non-empty array of archive forum ID strings in `channel_ids`. The first forum is primary. Keep the same post ID through moves and updates. For forums that require tags, include one or more of each forum's own IDs in the existing `tags` array as `{id, name}` objects with string IDs. The bot assigns only the tags that belong to each forum. For new designs, omit `thread_id`. The bot maintains the primary thread ID in MongoDB and maps the other copies for Discord link lookups.
+Use a non-empty array of archive forum ID strings in `channel_ids`. The first forum is primary. Keep the same post ID through moves and updates. Save the full tag selection in `tags` as `{id, name}` objects with string IDs. Preserve each selected ID when tags share a name. Save `[]` to clear all tags when the forums allow it. The bot assigns only the tags that belong to each forum and requires at least one matching tag for each forum that requires tags. For new designs, omit `thread_id`. The bot maintains the primary thread ID in MongoDB and maps the other copies for Discord link lookups.
 
 Discord archive posts link to files. Use permanent file URLs such as `cdn.tmcc.dev` for links that need to survive a move or unpublish. Direct links to attachments hosted in Discord threads outside the removal are allowed.
 
@@ -68,7 +68,7 @@ Set these optional values in the bot's environment or `.env` file before startin
 | `ARCHIVE_CATEGORIES` | Comma-separated Discord category IDs. A value replaces the full list of built-in archive categories. |
 | `WEBSITE_URL` | Base URL for design links in `/find` and Discord previews. Defaults to `https://tmcc.dev`. |
 
-1. Use a replica set or sharded cluster with the existing archive schema and backfilled identities. Create the queue collection and index. The built-in `_id` index enforces one queue row per post.
+1. Use a replica set or sharded cluster with archive schema version `1` and backfilled identities. Create the queue collection and indexes. The built-in `_id` index enforces one queue row per post.
 
    ```js
    use designs
@@ -87,5 +87,5 @@ Set these optional values in the bot's environment or `.env` file before startin
    )
    ```
 
-3. Grant the bot `find`, `changeStream`, `update`, and `remove` on the queue. It also needs its existing archive access to read designs, write thread mappings, and maintain aliases in `archive_crossposts`. Grant the site `update` and `insert` on the queue for its design transaction. Keep `MONGO_URI` and `DISCORD_BOT_TOKEN` set in the bot.
+3. Grant the bot `find`, `changeStream`, `update`, `insert`, and `remove` on the queue. The sync commands use `insert` to create missing queue rows. The bot also needs its existing archive access to read designs, write thread mappings, and maintain aliases in `archive_crossposts`. Grant the site `update` and `insert` on the queue for its design transaction. Keep `MONGO_URI` and `DISCORD_BOT_TOKEN` set in the bot.
 4. Give the bot permission to view the archive forums, read history, create forum posts, send thread messages, and manage threads.

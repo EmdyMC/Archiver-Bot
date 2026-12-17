@@ -1,6 +1,6 @@
 """MongoDB persistence for archive identities, designs, and pending work."""
 
-from pymongo import MongoClient, ReturnDocument, timeout
+from pymongo import MongoClient, timeout
 from pymongo.write_concern import WriteConcern
 
 from archive_ids import MAX_ARCHIVE_ID
@@ -35,13 +35,7 @@ class ArchiveStore:
 
     def check_schema(self):
         if not self.state.find_one({"_id": "schema", "version": ARCHIVE_SCHEMA_VERSION}, {"_id": 1}):
-            raise ArchiveError("The archive database needs setup. Run migrate_archive.py before starting archive sync.")
-
-    def next_id(self):
-        return self.state.find_one_and_update(
-            {"_id": "post_id"}, {"$inc": {"value": 1}}, upsert=True,
-            return_document=ReturnDocument.AFTER,
-        )["value"]
+            raise ArchiveError(f"The archive database must already be set up with schema version {ARCHIVE_SCHEMA_VERSION}.")
 
     def identity_for_thread(self, thread_id, session=None):
         return self.identities.find_one({"thread_id": str(thread_id)}, session=session)
