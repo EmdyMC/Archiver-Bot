@@ -14,6 +14,7 @@ from archive_ids import decode_post_id, encode_post_id, post_website_url
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES, HIGHER_ROLES
 from discord_sync import DiscordSyncWorker
+from manual_measurements import load_manual_measurements
 from post_formatter import ACTION_ROW, BUTTON, MEDIA_GALLERY, SEPARATOR, TEXT_DISPLAY, plan_post
 from post_title_search import PostTitleSearch
 
@@ -197,6 +198,67 @@ class Parser(commands.Cog):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[ping_user], replied_user=False),
         )
 
+    @app_commands.command(name="render_from_db", description="Post a Discord preview of an archive post in this channel")
+    @app_commands.describe(post_id="Enter a base-36 post ID or search by title")
+    @app_commands.guild_only()
+    @app_commands.checks.has_any_role(*HIGHER_ROLES)
+    async def render_from_db(self, interaction: discord.Interaction, post_id: str):
+        try:
+            archive_id = decode_post_id(post_id)
+        except ValueError:
+            await interaction.response.send_message("Invalid post selection.", ephemeral=True)
+            return
+
+        channel = interaction.channel
+        if not isinstance(channel, discord.abc.Messageable):
+            await interaction.response.send_message("Run this command in a channel or thread that can receive messages.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        display_id = encode_post_id(archive_id)
+        allowed_mentions = discord.AllowedMentions.none()
+        posted = []
+        try:
+            async with asyncio.timeout(2):
+                await self.ensure_database()
+                design = await self.db("design", archive_id)
+            if (not design or design.get("guild_id") not in (None, str(interaction.guild_id))
+                    or design.get("is_deleted") is True or design.get("is_unpublished") is True):
+                raise ArchiveError(f"Published post #{display_id} was not found in this server.")
+            post_data = design.get("post_data")
+            if not isinstance(post_data, dict) or not post_data:
+                raise ArchiveError(f"Post #{display_id} has no design data to render.")
+
+            measurements = await asyncio.to_thread(load_manual_measurements)
+            views = rendered_post_views(design, manual_measurements=measurements)
+            top_message = await channel.send(view=views[0], allowed_mentions=allowed_mentions)
+            posted.append(top_message)
+            footer_view = rendered_post_views(
+                design, top_message_url=top_message.jump_url, manual_measurements=measurements,
+            )[-1]
+            if len(views) == 1:
+                await top_message.edit(view=footer_view, allowed_mentions=allowed_mentions)
+            else:
+                for view in [*views[1:-1], footer_view]:
+                    posted.append(await channel.send(view=view, allowed_mentions=allowed_mentions))
+        except Exception as error:
+            remaining_url = None
+            for message in reversed(posted):
+                try:
+                    await message.delete()
+                except discord.NotFound:
+                    pass
+                except Exception:
+                    remaining_url = message.jump_url
+                    logger.exception("Could not remove partial archive preview message %s", message.id)
+            if remaining_url:
+                logger.error("Could not finish rendering post #%s", display_id, exc_info=error)
+                error = ArchiveError(f"Rendering post #{display_id} failed. A partial preview remains at {remaining_url}.")
+            await archive_error(interaction, error)
+            return
+
+        await interaction.edit_original_response(content=f"Rendered post #{display_id}. {top_message.jump_url}")
+
     @app_commands.command(name="sync_post", description="Queue a fresh Discord render of one archive post")
     @app_commands.describe(design="Enter a base-36 post ID or search by title")
     @app_commands.guild_only()
@@ -241,6 +303,7 @@ class Parser(commands.Cog):
 
     @find.autocomplete("design")
     @sync_post.autocomplete("design")
+    @render_from_db.autocomplete("post_id")
     async def find_autocomplete(self, interaction: discord.Interaction, current: str):
         post_ids = [post_id for post_id, _ in self.post_titles.search(current)]
         if not post_ids:
