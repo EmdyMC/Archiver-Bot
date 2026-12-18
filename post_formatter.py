@@ -10,6 +10,7 @@ world downloads, and match manual rates.
 import argparse
 import json
 import re
+import unicodedata
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
@@ -62,6 +63,55 @@ INLINE_LINK_RE = re.compile(
     rf"|{FIGURE_REFERENCE.pattern}",
     re.IGNORECASE,
 )
+# Unicode 17.0 Emoji and Emoji_Presentation properties.
+# https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt
+DEFAULT_EMOJI = (
+    r"["
+    r"\u231a-\u231b\u23e9-\u23ec\u23f0\u23f3\u25fd-\u25fe\u2614-\u2615\u2648-\u2653\u267f\u2693"
+    r"\u26a1\u26aa-\u26ab\u26bd-\u26be\u26c4-\u26c5\u26ce\u26d4\u26ea\u26f2-\u26f3\u26f5\u26fa"
+    r"\u26fd\u2705\u270a-\u270b\u2728\u274c\u274e\u2753-\u2755\u2757\u2795-\u2797\u27b0\u27bf"
+    r"\u2b1b-\u2b1c\u2b50\u2b55\U0001f004\U0001f0cf\U0001f18e\U0001f191-\U0001f19a"
+    r"\U0001f1e6-\U0001f1ff\U0001f201\U0001f21a\U0001f22f\U0001f232-\U0001f236"
+    r"\U0001f238-\U0001f23a\U0001f250-\U0001f251\U0001f300-\U0001f320\U0001f32d-\U0001f335"
+    r"\U0001f337-\U0001f37c\U0001f37e-\U0001f393\U0001f3a0-\U0001f3ca\U0001f3cf-\U0001f3d3"
+    r"\U0001f3e0-\U0001f3f0\U0001f3f4\U0001f3f8-\U0001f43e\U0001f440\U0001f442-\U0001f4fc"
+    r"\U0001f4ff-\U0001f53d\U0001f54b-\U0001f54e\U0001f550-\U0001f567\U0001f57a"
+    r"\U0001f595-\U0001f596\U0001f5a4\U0001f5fb-\U0001f64f\U0001f680-\U0001f6c5\U0001f6cc"
+    r"\U0001f6d0-\U0001f6d2\U0001f6d5-\U0001f6d8\U0001f6dc-\U0001f6df\U0001f6eb-\U0001f6ec"
+    r"\U0001f6f4-\U0001f6fc\U0001f7e0-\U0001f7eb\U0001f7f0\U0001f90c-\U0001f93a"
+    r"\U0001f93c-\U0001f945\U0001f947-\U0001f9ff\U0001fa70-\U0001fa7c\U0001fa80-\U0001fa8a"
+    r"\U0001fa8e-\U0001fac6\U0001fac8\U0001facd-\U0001fadc\U0001fadf-\U0001faea"
+    r"\U0001faef-\U0001faf8"
+    r"]"
+)
+TEXT_DEFAULT_EMOJI = (
+    r"["
+    r"\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u2199\u21a9-\u21aa\u2328\u23cf\u23ed-\u23ef"
+    r"\u23f1-\u23f2\u23f8-\u23fa\u24c2\u25aa-\u25ab\u25b6\u25c0\u25fb-\u25fc\u2600-\u2604\u260e"
+    r"\u2611\u2618\u261d\u2620\u2622-\u2623\u2626\u262a\u262e-\u262f\u2638-\u263a\u2640\u2642"
+    r"\u265f-\u2660\u2663\u2665-\u2666\u2668\u267b\u267e\u2692\u2694-\u2697\u2699\u269b-\u269c"
+    r"\u26a0\u26a7\u26b0-\u26b1\u26c8\u26cf\u26d1\u26d3\u26e9\u26f0-\u26f1\u26f4\u26f7-\u26f9"
+    r"\u2702\u2708-\u2709\u270c-\u270d\u270f\u2712\u2714\u2716\u271d\u2721\u2733-\u2734\u2744"
+    r"\u2747\u2763-\u2764\u27a1\u2934-\u2935\u2b05-\u2b07\u3030\u303d\u3297\u3299"
+    r"\U0001f170-\U0001f171\U0001f17e-\U0001f17f\U0001f202\U0001f237\U0001f321"
+    r"\U0001f324-\U0001f32c\U0001f336\U0001f37d\U0001f396-\U0001f397\U0001f399-\U0001f39b"
+    r"\U0001f39e-\U0001f39f\U0001f3cb-\U0001f3ce\U0001f3d4-\U0001f3df\U0001f3f3\U0001f3f5"
+    r"\U0001f3f7\U0001f43f\U0001f441\U0001f4fd\U0001f549-\U0001f54a\U0001f56f-\U0001f570"
+    r"\U0001f573-\U0001f579\U0001f587\U0001f58a-\U0001f58d\U0001f590\U0001f5a5\U0001f5a8"
+    r"\U0001f5b1-\U0001f5b2\U0001f5bc\U0001f5c2-\U0001f5c4\U0001f5d1-\U0001f5d3"
+    r"\U0001f5dc-\U0001f5de\U0001f5e1\U0001f5e3\U0001f5e8\U0001f5ef\U0001f5f3\U0001f5fa"
+    r"\U0001f6cb\U0001f6cd-\U0001f6cf\U0001f6e0-\U0001f6e5\U0001f6e9\U0001f6f0\U0001f6f3"
+    r"]"
+)
+EMOJI_MODIFIER = r"[\U0001f3fb-\U0001f3ff]"
+EMOJI_UNIT = (
+    rf"(?:{DEFAULT_EMOJI}\ufe0f?|{TEXT_DEFAULT_EMOJI}(?:\ufe0f|(?={EMOJI_MODIFIER})))"
+    rf"{EMOJI_MODIFIER}?(?:[\U000e0020-\U000e007e]+\U000e007f)?"
+)
+CONTRIBUTOR_EMOJI = re.compile(
+    r"<a?:[A-Za-z0-9_]+:[0-9]+>|[#*0-9]\ufe0f?\u20e3|"
+    rf"[\U0001f1e6-\U0001f1ff]{{2}}|{EMOJI_UNIT}(?:\u200d{EMOJI_UNIT})*"
+)
 
 
 def _url(link):
@@ -87,6 +137,32 @@ def _link(label, url):
     return f"[{label}](<{url}>)"
 
 
+def _contributor_profile_link(name, user_id):
+    url = f"https://discord.com/users/{user_id}"
+    name = name or ""
+    parts = []
+    cursor = 0
+    for emoji in CONTRIBUTOR_EMOJI.finditer(name):
+        start, end = emoji.span()
+        # Keep a combining mark and its decorated character in the same link.
+        if end < len(name) and unicodedata.category(name[end]).startswith("M"):
+            continue
+        parts.extend((name[cursor:start], emoji[0]))
+        cursor = end
+    parts.append(name[cursor:])
+
+    if not any(part.strip() for part in parts[::2]):
+        label = name.strip()
+        return _link(f"`{label}`" if label else f"Discord user {user_id}", url)
+
+    # The emoji stay outside the links between text fragments.
+    for index in range(0, len(parts), 2):
+        if label := parts[index].strip():
+            leading, _, trailing = parts[index].partition(label)
+            parts[index] = leading + _link(label, url) + trailing
+    return "".join(parts)
+
+
 def _title_case(text, small_words):
     return " ".join(
         word.lower() if index and word.lower() in small_words else word[:1].upper() + word[1:]
@@ -101,7 +177,7 @@ def _contributors(entries):
         label = entry.get("name", "")
         channel_url = _clean_media_url(entry["channel_link"]) if entry.get("channel_link") else ""
         if user_id:
-            label = _link(label or f"Discord user {user_id}", f"https://discord.com/users/{user_id}")
+            label = _contributor_profile_link(label, user_id)
 
         key = user_id or (label, channel_url)
         _, channels, contributions = contributors.setdefault(key, (label, [], []))
