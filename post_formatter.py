@@ -3,8 +3,8 @@
 format_post returns a continuous Markdown preview. plan_post returns the
 starter and reply previews plus Discord API message bodies in posting order.
 For a bare post_data dictionary, supply the decimal post_id to include the
-website link, use the file browser for posts with more than six schematics,
-and match manual rates.
+website link, link to the browsers for more than six schematics or nested
+world downloads, and match manual rates.
 """
 
 import argparse
@@ -27,6 +27,7 @@ ALTERNATE_INTERVALS = {
     "tick", "ticks",
 }
 VERSION_RANGE = r"\d+(?:\.\d+)+(?:-\d+(?:\.\d+)+|\+)?"
+VERSION_GROUP = re.compile(rf"\({VERSION_RANGE}(?:, {VERSION_RANGE})*\)")
 MEDIA_TRACKING_KEYS = {"si", "feature", "vd_source", "spm_id_from"}
 COMPONENTS_V2 = 1 << 15
 ACTION_ROW = 1
@@ -383,7 +384,8 @@ def _file_tree(nodes, depth, *, include_view):
     for index, node in enumerate(nodes, start=1):
         if node["type"] == "folder":
             name = node["name"].rstrip(":")
-            yield f"{indent}- {name}:"
+            suffix = "" if VERSION_GROUP.fullmatch(name) else ":"
+            yield f"{indent}- {name}{suffix}"
             yield from _file_tree(node["children"], depth + 1, include_view=include_view)
         else:
             link = _file_link(node, node.get("name") or f"File {index}", include_view=include_view)
@@ -412,17 +414,14 @@ def _files(files, website_url, *, image_count):
     schematics = files.get("schematics", [])
     worlds = files.get("world_downloads", [])
     schematic_count = sum(1 for _ in _file_nodes(schematics))
-    browser_url = (
-        website_url + "?modal=file-browser"
-        if website_url and schematic_count > INLINE_SCHEMATIC_LIMIT else None
-    )
-    world_folders = any(node["type"] == "folder" for node in worlds)
-    if browser_url:
+    if website_url and schematic_count > INLINE_SCHEMATIC_LIMIT:
+        browser_url = website_url + "?modal=file-browser"
         lines = [f"- {_link('Schematics', browser_url)}"]
     else:
         lines = _file_group(schematics, "Schematic", "Schematics", include_view=True)
-    if browser_url and world_folders:
-        lines.append(f"- {_link('World Downloads', browser_url)}")
+    if website_url and any(node["type"] == "folder" for node in worlds):
+        world_browser_url = website_url + "?modal=world-browser"
+        lines.append(f"- {_link('World Downloads', world_browser_url)}")
     else:
         lines.extend(_file_group(worlds, "World Download", "World Downloads"))
     if website_url and image_count:
