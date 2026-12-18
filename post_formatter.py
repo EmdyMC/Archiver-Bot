@@ -524,16 +524,6 @@ def _post_sections(design, post_id, top_message_url=None, *, manual_measurements
 
     sections.extend(text_sections)
 
-    figure_groups = []
-    for index, (number, url) in enumerate(figures):
-        label = f"*Figure {number}.*"
-        markdown = f"- {_link(label, url)}"
-        if index == 0:
-            markdown = "## Figures\n" + markdown
-        figure_groups.append([_text_display(markdown), _media_gallery([url])])
-    if figure_groups:
-        sections.append(("Figures", figure_groups))
-
     if len(images) > 1:
         galleries = [
             [_media_gallery(images[start:start + MEDIA_GALLERY_LIMIT])]
@@ -541,6 +531,15 @@ def _post_sections(design, post_id, top_message_url=None, *, manual_measurements
         ]
         galleries[0].insert(0, _image_divider())
         sections.append(("Image gallery", galleries))
+
+    figure_groups = []
+    for index, (number, url) in enumerate(figures):
+        label = f"*Figure {number}.*"
+        markdown = f"- {_link(label, url)}"
+        if index == 0:
+            markdown = "## Figures\n" + markdown
+        figure_groups.append([_text_display(markdown), _media_gallery([url])])
+    figure_sections = [("Figures", figure_groups)] if figure_groups else []
 
     buttons = []
     if website_url:
@@ -553,10 +552,11 @@ def _post_sections(design, post_id, top_message_url=None, *, manual_measurements
     if buttons or top_message_url:
         # Reserve space before Discord gives us the first message's URL.
         buttons.append(_link_button("Jump to Top", top_message_url))
-        if not sections:
-            sections.append(("Links", []))
-        sections[-1][1].append([{"type": ACTION_ROW, "components": buttons}])
-    return sections
+        footer_sections = figure_sections or sections
+        if not footer_sections:
+            footer_sections.append(("Links", []))
+        footer_sections[-1][1].append([{"type": ACTION_ROW, "components": buttons}])
+    return sections, figure_sections
 
 
 def _walk_components(components):
@@ -574,8 +574,10 @@ def _component_markdown(components):
 
 def format_post(design, *, post_id=None, manual_measurements=None):
     """Return the continuous Markdown preview in section order."""
-    sections = _post_sections(design, post_id, manual_measurements=manual_measurements)
-    return _component_markdown(component for _, groups in sections for group in groups for component in group)
+    sections, figure_sections = _post_sections(design, post_id, manual_measurements=manual_measurements)
+    return _component_markdown(
+        component for _, groups in sections + figure_sections for group in groups for component in group
+    )
 
 
 def format_crosslink(original_post, image):
@@ -676,19 +678,26 @@ def plan_post(
     """Return Markdown previews and Discord message bodies with an optional jump link."""
     if not 1 <= max_length <= TEXT_DISPLAY_LIMIT:
         raise ValueError(f"max_length must be between 1 and {TEXT_DISPLAY_LIMIT}.")
-    sections = _post_sections(design, post_id, top_message_url, manual_measurements=manual_measurements)
-    section_groups = (
-        group
-        for title, blocks in sections
-        for group in _section_components(title, blocks, max_length)
+    sections, figure_sections = _post_sections(
+        design, post_id, top_message_url, manual_measurements=manual_measurements,
     )
+    if not sections:
+        if not figure_sections:
+            raise ValueError("The record has no Discord post content.")
+        sections = [("Starter", [[_text_display("See figures below.")]])]
+
     messages = []
     previews = []
-    for components in _pack_components(section_groups, max_length):
-        messages.append({"flags": COMPONENTS_V2, "allowed_mentions": {"parse": []}, "components": components})
-        previews.append(_component_markdown(components))
-    if not messages:
-        raise ValueError("The record has no Discord post content.")
+    # Start figures in a reply so the forum card draws media from the farm galleries.
+    for section_batch in (sections, figure_sections):
+        section_groups = (
+            group
+            for title, blocks in section_batch
+            for group in _section_components(title, blocks, max_length)
+        )
+        for components in _pack_components(section_groups, max_length):
+            messages.append({"flags": COMPONENTS_V2, "allowed_mentions": {"parse": []}, "components": components})
+            previews.append(_component_markdown(components))
     footer = messages[-1]["components"][-1]
     if footer["type"] == ACTION_ROW and not top_message_url:
         footer["components"].pop()
