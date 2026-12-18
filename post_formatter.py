@@ -3,7 +3,8 @@
 format_post returns a continuous Markdown preview. plan_post returns the
 starter and reply previews plus Discord API message bodies in posting order.
 For a bare post_data dictionary, supply the decimal post_id to include the
-website link, use the file browser for nested downloads, and match manual rates.
+website link, use the file browser for posts with more than six schematics,
+and match manual rates.
 """
 
 import argparse
@@ -38,6 +39,7 @@ TEXT_DISPLAY_LIMIT = 4_000
 COMPONENT_LIMIT = 40
 MEDIA_GALLERY_LIMIT = 10
 LINK_BUTTON_URL_LIMIT = 512
+INLINE_SCHEMATIC_LIMIT = 6
 DISCORD_CDN_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
 FILE_CDN_HOSTS = DISCORD_CDN_HOSTS | {"cdn.tmcc.dev"}
 VIEWABLE_SCHEMATICS = (".litematic", ".schem", ".schematic", ".nbt", ".mcstructure")
@@ -409,14 +411,17 @@ def _file_group(nodes, singular, plural, *, include_view=False):
 def _files(files, website_url, *, image_count):
     schematics = files.get("schematics", [])
     worlds = files.get("world_downloads", [])
-    has_folders = any(node["type"] == "folder" for group in files.values() for node in group)
-    browser_url = website_url + "?modal=file-browser" if website_url and has_folders else None
+    schematic_count = sum(1 for _ in _file_nodes(schematics))
+    browser_url = (
+        website_url + "?modal=file-browser"
+        if website_url and schematic_count > INLINE_SCHEMATIC_LIMIT else None
+    )
     world_folders = any(node["type"] == "folder" for node in worlds)
-    if browser_url and schematics:
+    if browser_url:
         lines = [f"- {_link('Schematics', browser_url)}"]
     else:
         lines = _file_group(schematics, "Schematic", "Schematics", include_view=True)
-    if browser_url and worlds and (world_folders or not schematics):
+    if browser_url and world_folders:
         lines.append(f"- {_link('World Downloads', browser_url)}")
     else:
         lines.extend(_file_group(worlds, "World Download", "World Downloads"))
