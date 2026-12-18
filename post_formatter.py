@@ -280,7 +280,7 @@ def _lag_info(lag):
     if cpu:
         text = f"- Test environment: CPU {cpu}"
         if environment.get("has_lithium"):
-            text += " with Lithium"
+            text += f" with {_link('Lithium', 'https://modrinth.com/project/gvQqBUqZ')}"
         if version := environment.get("version"):
             text += f" in {_version_ranges(version)}"
         if variant:
