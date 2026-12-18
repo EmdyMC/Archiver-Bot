@@ -406,22 +406,26 @@ def _file_group(nodes, singular, plural, *, include_view=False):
     return [f"- {plural}:", *_file_tree(nodes, depth=1, include_view=include_view)]
 
 
-def _files(files, website_url):
+def _files(files, website_url, *, image_count):
     schematics = files.get("schematics", [])
     worlds = files.get("world_downloads", [])
     has_folders = any(node["type"] == "folder" for group in files.values() for node in group)
     browser_url = website_url + "?modal=file-browser" if website_url and has_folders else None
     world_folders = any(node["type"] == "folder" for node in worlds)
     if browser_url and schematics:
-        downloads = [f"- {_link('Schematics', browser_url)}"]
+        lines = [f"- {_link('Schematics', browser_url)}"]
     else:
-        downloads = _file_group(schematics, "Schematic", "Schematics", include_view=True)
+        lines = _file_group(schematics, "Schematic", "Schematics", include_view=True)
     if browser_url and worlds and (world_folders or not schematics):
-        downloads.append(f"- {_link('World Downloads', browser_url)}")
+        lines.append(f"- {_link('World Downloads', browser_url)}")
     else:
-        downloads.extend(_file_group(worlds, "World Download", "World Downloads"))
+        lines.extend(_file_group(worlds, "World Download", "World Downloads"))
+    if website_url and image_count:
+        label = "Image" if image_count == 1 else "Images"
+        gallery_url = website_url.rstrip("/") + "?tab=gallery"
+        lines.append(f"- {_link(label, gallery_url)}")
 
-    return downloads
+    return lines
 
 
 def _sections(post, file_rows, figure_urls, manual_rates):
@@ -505,7 +509,8 @@ def _post_sections(design, post_id, top_message_url=None, *, manual_measurements
         (str(figure["figure_number"]), _file_url(figure["url"]))
         for figure in sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
     ]
-    text_sections = _sections(post, _files(files, website_url), dict(figures), manual_rates)
+    file_rows = _files(files, website_url, image_count=len(images))
+    text_sections = _sections(post, file_rows, dict(figures), manual_rates)
     sections = []
     if images:
         first_image_components = [_media_gallery(images[:1])]
