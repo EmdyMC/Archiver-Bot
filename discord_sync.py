@@ -29,6 +29,16 @@ NO_MENTIONS = discord.AllowedMentions.none()
 DISCORD_ATTACHMENT_THREAD = re.compile(
     r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)/attachments/([0-9]+)/", re.IGNORECASE,
 )
+CHANGE_FIELDS = {
+    "Primary forum": "Primary Forum Change",
+    "Threads": "Thread Change",
+    "Title": "Title Change",
+    "Tags": "Tag Change",
+    "Content": "Content Change",
+    "Content refresh": "Content Refresh",
+    "Archive state": "Archive State Change",
+    "Sync record": "Sync Record Change",
+}
 
 
 class NeedsReview(ArchiveError):
@@ -46,12 +56,46 @@ class PostRejected(ArchiveError):
 
 
 @dataclass(frozen=True)
+class SyncChange:
+    category: str
+    before: str = ""
+    after: str = ""
+    thread_id: str | None = None
+
+
+@dataclass(frozen=True)
 class SyncResult:
     action: str
     title: str | None
     thread_ids: tuple[str, ...]
-    removed_forums: tuple[str, ...]
-    changes: tuple[str, ...]
+    changes: tuple[SyncChange, ...]
+
+
+def component_lines(components):
+    for component in components:
+        if content := component.get("content"):
+            yield content
+        if (url := component.get("url")) and component.get("label") != "Jump to Top":
+            yield f"{component.get('label') or 'Link'} · {url}"
+        for item in component.get("items", ()):
+            if url := item.get("media", {}).get("url"):
+                yield f"{item.get('description') or 'Image'} · {url}"
+        yield from component_lines(component.get("components", ()))
+
+
+def message_lines(message):
+    if message.content and not re.search(r"\nDiscord publish [0-9a-f]{24}\Z", message.content):
+        yield message.content
+    for embed in message.embeds:
+        if embed.type == "rich":
+            yield from (text for text in (embed.title, embed.description) if text)
+            yield from (f"{field.name}\n{field.value}" for field in embed.fields)
+    yield from component_lines(component.to_dict() for component in message.components)
+
+
+def diff_text(text):
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    return re.sub(r"``(?=`)", "``\u200b", text)
 
 
 class DiscordSyncWorker:
@@ -158,22 +202,42 @@ class DiscordSyncWorker:
         lines = [label]
         if result is not None:
             title = f"Archive post {result.action}"
+            observed = {change.category for change in result.changes}
+            categories = [category for category in CHANGE_FIELDS if category in observed]
+            if result.action == "updated" or len(categories) > 1:
+                title += " · " + ", ".join(categories)
             colour = discord.Color.default() if result.action == "unchanged" else discord.Color.green()
             if result.title:
-                lines[0] += f" · {discord.utils.escape_markdown(result.title)}"
-            if result.changes:
-                lines.append(", ".join(result.changes))
-            if result.thread_ids:
-                lines.append("Threads " + ", ".join(f"<#{thread_id}>" for thread_id in result.thread_ids))
-            if result.removed_forums:
-                lines.append("Removed from " + ", ".join(f"<#{forum_id}>" for forum_id in result.removed_forums))
+                lines[0] += " · " + discord.utils.escape_markdown(" ".join(result.title.splitlines()))
+            links = ", ".join(f"<#{thread_id}>" for thread_id in result.thread_ids)
+            lines.append(f"Threads: {links or 'None'}")
         else:
             title = "Archive sync needs review" if status == "needs_review" else "Archive sync failed"
             colour = discord.Color.orange() if status == "needs_review" else discord.Color.red()
             lines.append(discord.utils.escape_markdown(str(error)[:500]))
+        embed = discord.Embed(title=title, description="\n".join(lines)[:4000], color=colour)
+        if result is not None:
+            thread_numbers = {thread_id: index for index, thread_id in enumerate(result.thread_ids, 1)}
+            grouped = defaultdict(list)
+            for change in result.changes:
+                grouped[change.category, change.before, change.after].append(change.thread_id)
+            fields = sorted(grouped.items(), key=lambda field: categories.index(field[0][0]))
+            for (category, before, after), thread_ids in fields:
+                if not (block := utility.get_diff_block(diff_text(before), diff_text(after))):
+                    continue
+                name = CHANGE_FIELDS[category]
+                numbers = sorted({thread_numbers[key] for key in thread_ids if key in thread_numbers})
+                if numbers and len(numbers) < len(thread_numbers):
+                    label = "Thread" if len(numbers) == 1 else "Threads"
+                    name += f" · {label} " + ", ".join(map(str, numbers))
+                value = f"```ansi\n{block}\n```"
+                if len(embed.fields) >= 25 or len(embed) + len(name) + len(value) > 5900:
+                    embed.set_footer(text="Additional changes omitted for length")
+                    break
+                embed.add_field(name=name[:256], value=value, inline=False)
         try:
             async with asyncio.timeout(10):
-                await utility.log(title=title, message="\n".join(lines)[:4000], colour=colour)
+                await utility.log_embed(embed=embed)
         except (discord.HTTPException, aiohttp.ClientError, TimeoutError):
             logger.warning("Could not send the Discord sync log for post %s", post_id, exc_info=True)
 
@@ -217,7 +281,8 @@ class DiscordSyncWorker:
             measurements = load_manual_measurements()
             views = self.render_design(design, measurements)
 
-        changes = set()
+        prior_threads = {forum_id: copies.get(forum_id, {}).get("thread_id") for forum_id in old_forums}
+        changes = []
         # Recover any thread creation that was interrupted before its ID was saved,
         # even if that forum has since been removed from the design.
         for forum_id, copy in copies.items():
@@ -225,7 +290,7 @@ class DiscordSyncWorker:
                 thread = await self.recover_thread(attempt)
                 await self.save_copy(job, forum_id, copy, bind=True, remove=("create_attempt",),
                                      thread_id=str(thread.id))
-                changes.add("Thread recovered")
+                changes.append(SyncChange("Threads", after=f"Recovered thread {thread.id}"))
 
         deletions = {forum_id for forum_id, copy in copies.items() if copy.get("delete_pending")}
         if retained_design:
@@ -262,27 +327,29 @@ class DiscordSyncWorker:
                     title = crosspost_titles.get((forum_id, thread_id), title)
             else:
                 thread = await self.create_thread(job, forum, title, tags, copy, http)
-                changes.add("Thread replaced" if forum_id in deletions else "Thread added")
             legacy_replies = legacy_reply_texts if str(thread.id) == identity.get("thread_id") else ()
-            changes.update(await self.render_thread(
+            changes.extend(await self.render_thread(
                 job, thread, design, tags, measurements, copy, http, legacy_replies, title=title,
             ))
 
         # A move creates and renders all destinations before removing former copies.
-        removed_forums = dict.fromkeys(forum_id for forum_id in old_forums if forum_id not in destinations)
+        removed_title = None
         for forum_id in sorted(copies.keys() - destinations.keys()):
             copy = copies[forum_id]
-            if copy.get("thread_id"):
-                removed_forums[forum_id] = None
-            await self.remove_copy(job, forum_id, copy)
+            if thread_id := copy.get("thread_id"):
+                prior_threads[forum_id] = thread_id
+            title = await self.remove_copy(job, forum_id, copy)
+            if title and (removed_title is None or old_forums and old_forums[0] == forum_id):
+                removed_title = title
 
         forum_ids = list(destinations)
-        if set(forum_ids).difference(old_forums):
-            changes.add("Thread added")
-        if removed_forums:
-            changes.add("Thread removed")
+        current_threads = {forum_id: copies[forum_id]["thread_id"] for forum_id in forum_ids}
+        if prior_threads != current_threads:
+            changes.insert(0, SyncChange("Threads", self.thread_summary(prior_threads),
+                                         self.thread_summary(current_threads)))
         if old_forums and primary_forum and old_forums[0] != primary_forum:
-            changes.add("Primary forum changed")
+            changes.insert(0, SyncChange("Primary forum", self.forum_label(old_forums[0]),
+                                         self.forum_label(primary_forum)))
         render_hash = None
         if forum_ids:
             rendered = {forum_id: [copies[forum_id].get("render_hash"), sorted(tag.id for tag in tags)]
@@ -292,27 +359,37 @@ class DiscordSyncWorker:
         await self.parser.db("set_discord_primary", job, forum_ids, copies, render_hash=render_hash)
 
         if not forum_ids:
-            action = "deleted" if removed_forums else "unchanged"
+            action = "deleted" if prior_threads else "unchanged"
         elif not old_forums:
             action = "created"
-        elif old_forums[0] != forum_ids[0] or set(old_forums) != set(forum_ids) or removed_forums:
+        elif old_forums[0] != primary_forum or prior_threads.keys() != current_threads.keys():
             action = "moved"
-        elif changes == {"Content refreshed"}:
-            action = "refreshed"
         elif changes:
-            action = "updated"
+            action = "refreshed" if all(change.category == "Content refresh" for change in changes) else "updated"
         elif previous is not None and previous.get("render_hash") != render_hash:
-            changes.add("Sync record updated")
+            changes.append(SyncChange("Sync record", after="Saved the current render state"))
             action = "updated"
         else:
             action = "unchanged"
-        return SyncResult(action, design["title"] if forum_ids else None,
-                          tuple(copies[key]["thread_id"] for key in forum_ids), tuple(removed_forums),
-                          tuple(sorted(changes)))
+        title = design.get("title") if design else None
+        return SyncResult(action, title or removed_title, tuple(current_threads.values()), tuple(changes))
+
+    def forum_label(self, forum_id):
+        forum = self.bot.get_channel(int(forum_id))
+        return f"#{forum.name}" if forum is not None else f"Forum {forum_id}"
+
+    def thread_summary(self, threads):
+        lines = []
+        for forum_id, thread_id in sorted(threads.items()):
+            forum = self.forum_label(forum_id)
+            lines.append(f"{forum} · thread {thread_id}" if thread_id else forum)
+        return "\n".join(lines)
 
     async def remove_copy(self, job, forum_id, copy):
         thread_id = copy.get("thread_id")
+        title = None
         if thread_id and (thread := await self.mapped_thread(thread_id, forum_id)):
+            title = thread.name
             if copy.get("delete_pending"):
                 await asyncio.to_thread(self.queue.touch, job)
             else:
@@ -327,6 +404,7 @@ class DiscordSyncWorker:
                     await self.save_copy(job, forum_id, copy, remove=("delete_pending",))
                 raise
         await self.parser.db("write_discord_copy", job, forum_id, None)
+        return title
 
     async def legacy_thread(self, identity, design):
         thread_id = identity.get("thread_id")
@@ -444,24 +522,32 @@ class DiscordSyncWorker:
 
     async def render_thread(self, job, thread, design, tags, measurements, copy, http, legacy_replies=(), *, title):
         forum_id = str(thread.parent_id)
+        thread_id = str(thread.id)
         starter = await self.parser.starter(thread)
         if starter is None or starter.author.id != self.bot.user.id:
             raise NeedsReview("The existing forum starter must be owned by this bot to update it in place.")
         if starter.attachments:
             raise NeedsReview("The existing starter has attachments. Migrate its assets before converting it to Components V2.")
         views = self.render_design(design, measurements, starter.jump_url)
-        payload = json.dumps([view.to_components() for view in views], sort_keys=True)
+        components = [view.to_components() for view in views]
+        payload = json.dumps(components, sort_keys=True)
         digest = hashlib.sha256(payload.encode()).hexdigest()
         if legacy_replies and not copy.get("legacy_replies_checked"):
             await self.adopt_legacy_replies(job, thread, copy, legacy_replies)
         changes = {}
-        updates = set()
+        updates = []
         if thread.name != title:
             changes["name"] = title
-            updates.add("Title changed")
+            updates.append(SyncChange("Title", thread.name, title, thread_id))
         if {tag.id for tag in thread.applied_tags} != {tag.id for tag in tags}:
             changes["applied_tags"] = tags
-            updates.add("Tags changed")
+            unique_tags = {tag.id: tag for tag in (*thread.applied_tags, *tags)}
+            names = Counter(tag.name for tag in unique_tags.values())
+            labels = {tag.id: tag.name if names[tag.name] == 1 else f"{tag.name} ({tag.id})"
+                      for tag in unique_tags.values()}
+            before = "\n".join(sorted(labels[tag.id] for tag in thread.applied_tags))
+            after = "\n".join(sorted(labels[tag.id] for tag in tags))
+            updates.append(SyncChange("Tags", before, after, thread_id))
         force_render_id = job.get("force_render_id")
         force_render = force_render_id is not None and copy.get("force_render_id") != force_render_id
         needs_render = copy.get("render_hash") != digest or bool(copy.get("reply_attempt"))
@@ -482,20 +568,27 @@ class DiscordSyncWorker:
             if changes:
                 await thread.edit(**changes)
             if rerender:
+                old_lines = list(message_lines(starter))
                 await self.edit_message(starter, views[0])
-                await self.render_replies(job, thread, views[1:], copy, http)
+                old_lines.extend(await self.render_replies(job, thread, views[1:], copy, http))
                 fields = {"render_hash": digest}
                 if force_render:
                     fields["force_render_id"] = force_render_id
                 await self.save_copy(job, forum_id, copy, **fields)
-                updates.add("Content rendered" if needs_render else "Content refreshed")
+                before = "\n".join(old_lines)
+                after = "\n".join(line for message in components for line in component_lines(message))
+                if before.splitlines() != after.splitlines():
+                    updates.append(SyncChange("Content", before, after, thread_id))
+                else:
+                    category = "Content" if needs_render else "Content refresh"
+                    updates.append(SyncChange(category, after="Render reapplied", thread_id=thread_id))
         finally:
             if rearchive:
                 async with asyncio.timeout(10):
                     if not thread.archived:
                         await thread.edit(archived=True)
                         if restore_archive_state:
-                            updates.add("Archive state restored")
+                            updates.append(SyncChange("Archive state", "Open", "Archived", thread_id))
                     await self.save_copy(job, forum_id, copy, remove=("rearchive",))
         return updates
 
@@ -554,6 +647,8 @@ class DiscordSyncWorker:
         if live_ids != message_ids:
             message_ids = live_ids
             await self.save_copy(job, forum_id, copy, message_ids=message_ids)
+        old_lines = [line for message in replies if not attempt or message.content != attempt["marker"]
+                     for line in message_lines(message)]
 
         for position, view in enumerate(views):
             if position < len(replies):
@@ -582,6 +677,7 @@ class DiscordSyncWorker:
                     raise
         if len(message_ids) > len(views):
             await self.save_copy(job, forum_id, copy, message_ids=message_ids[:len(views)])
+        return old_lines
 
     @staticmethod
     async def fetch_reply(thread, message_id):
