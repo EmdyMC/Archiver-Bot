@@ -237,17 +237,27 @@ class DiscordSyncWorker:
             del copies[forum_id]
 
         legacy_reply_texts = (identity.get("source_messages") or ())[1:]
+        primary_forum = next(iter(destinations), None)
+        crosspost_titles = {}
+        if len(destinations) > 1:
+            for alias in await self.parser.db("crossposts", post_id):
+                title = alias.get("title")
+                if isinstance(title, str) and title.strip() and len(title) <= 100:
+                    crosspost_titles[alias["channel_id"], alias["_id"]] = title
         updated = False
         for forum_id, (forum, tags) in destinations.items():
             copy = copies.setdefault(forum_id, {})
+            title = design["title"]
             if thread_id := copy.get("thread_id"):
                 thread = await self.mapped_thread(thread_id, forum_id)
                 if thread is None:
                     raise NeedsReview(f"Mapped Discord thread {thread_id} is missing. Verify the mapping before recreating it.")
+                if forum_id != primary_forum:
+                    title = crosspost_titles.get((forum_id, thread_id), title)
             else:
-                thread = await self.create_thread(job, forum, design["title"], tags, copy, http)
+                thread = await self.create_thread(job, forum, title, tags, copy, http)
             legacy_replies = legacy_reply_texts if str(thread.id) == identity.get("thread_id") else ()
-            if await self.render_thread(job, thread, design, tags, measurements, copy, http, legacy_replies):
+            if await self.render_thread(job, thread, design, tags, measurements, copy, http, legacy_replies, title=title):
                 updated = True
 
         # A move creates and renders all destinations before removing former copies.
@@ -414,7 +424,7 @@ class DiscordSyncWorker:
         starter = await self.parser.starter(thread)
         return starter is not None and starter.author.id == self.bot.user.id and starter.content == attempt["marker"]
 
-    async def render_thread(self, job, thread, design, tags, measurements, copy, http, legacy_replies=()):
+    async def render_thread(self, job, thread, design, tags, measurements, copy, http, legacy_replies=(), *, title):
         forum_id = str(thread.parent_id)
         starter = await self.parser.starter(thread)
         if starter is None or starter.author.id != self.bot.user.id:
@@ -427,8 +437,8 @@ class DiscordSyncWorker:
         if legacy_replies and not copy.get("legacy_replies_checked"):
             await self.adopt_legacy_replies(job, thread, copy, legacy_replies)
         changes = {}
-        if thread.name != design["title"]:
-            changes["name"] = design["title"]
+        if thread.name != title:
+            changes["name"] = title
         if {tag.id for tag in thread.applied_tags} != {tag.id for tag in tags}:
             changes["applied_tags"] = tags
         force_render_id = job.get("force_render_id")
