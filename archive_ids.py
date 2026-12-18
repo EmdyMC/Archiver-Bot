@@ -1,5 +1,6 @@
 """Convert between stored archive IDs and the IDs shown to users."""
 
+import os
 import re
 
 
@@ -28,4 +29,5 @@ def decode_post_id(value: str) -> int:
 
 
 def post_website_url(post_id: int) -> str:
-    return f"https://tmcc.dev/designs/{encode_post_id(post_id)}/"
+    base_url = os.getenv("WEBSITE_URL", "").strip() or "https://tmcc.dev"
+    return f"{base_url.rstrip('/')}/designs/{encode_post_id(post_id)}/"

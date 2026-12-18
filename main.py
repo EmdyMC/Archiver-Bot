@@ -1,9 +1,15 @@
-import discord
-from discord.ext import commands
-from discord import app_commands
-from dotenv import load_dotenv
-import os 
 import asyncio
+import os
+from contextlib import AsyncExitStack
+
+import discord
+from aiohttp import web
+from discord import app_commands
+from discord.ext import commands
+
+from constants import ARCHIVE_GUILD_ID
+from http_api import create_http_app
+
 
 class MyBot(commands.Bot):
     def __init__(self):
@@ -19,13 +25,22 @@ class MyBot(commands.Bot):
             if filename.endswith(".py"):
                 await self.load_extension(f"cogs.{filename[:-3]}")
 
-        print("Syncing slash commands...")
+        print("Syncing application commands...")
         await self.tree.sync()
-        try:
-            await self.get_cog("ArchiveFunctions").sync_crosslink()
-        except discord.Forbidden:
-            print("Archive guild command sync skipped. The bot could not access the archive server.")
+        await self.remove_legacy_crosslink()
         print("Commands synced!")
+
+    async def remove_legacy_crosslink(self):
+        # Crosslink was registered only in the archive guild. Global sync does not clear it.
+        guild = discord.Object(id=ARCHIVE_GUILD_ID)
+        try:
+            for command in await self.tree.fetch_commands(guild=guild):
+                if command.name == "Crosslink" and command.type == discord.AppCommandType.message:
+                    await command.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as error:
+            print(f"Could not remove the legacy Crosslink command: {error}")
 
 bot = MyBot()
 
@@ -40,13 +55,18 @@ async def global_app_command_error(interaction: discord.Interaction, error: app_
             await interaction.followup.send(content=f"An error occured: {error}", ephemeral=True)
         utility_cog = interaction.client.get_cog("Utility")
         if utility_cog:
-            await utility_cog.log(title="An error occured", message=f"for command {interaction.command.name} run by {interaction.user.mention}: {error}", colour=discord.Color.red())
-
-load_dotenv()
-TOKEN = os.getenv('DISCORD_BOT_TOKEN')
+            command_name = interaction.command.name if interaction.command else (interaction.data or {}).get("name")
+            await utility_cog.log(title="An error occured", message=f"for command {command_name} run by {interaction.user.mention}: {error}", colour=discord.Color.red())
 
 async def main():
-    async with bot:
-        await bot.start(TOKEN)
+    async with bot, AsyncExitStack() as services:
+        http_port = os.getenv("HTTP_PORT")
+        if http_port:
+            runner = web.AppRunner(create_http_app(bot))
+            await runner.setup()
+            services.push_async_callback(runner.cleanup)
+            await web.TCPSite(runner, "127.0.0.1", int(http_port)).start()
+        await bot.start(os.getenv('DISCORD_BOT_TOKEN'))
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

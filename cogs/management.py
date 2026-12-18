@@ -5,45 +5,24 @@ from datetime import timedelta
 from discord.utils import snowflake_time
 from discord.ext import commands
 from discord import app_commands
-from constants import HIGHER_ROLES, HELP_FORUM, STAFF_ROLES, ALLOWED_FORUMS, NON_ARCHIVE_CATEGORIES, FORUMS, FAQ_CHANNEL, PENDING_TAGS, INACTIVE_TAG, UNSOLVED_TAG, SUBMISSIONS_CHANNEL, ACCEPTED_TAG, REJECTED_TAG, LOG_CHANNEL
+from constants import HIGHER_ROLES, HELP_FORUM, STAFF_ROLES, ALLOWED_FORUMS, FORUMS, FAQ_CHANNEL, PENDING_TAGS, INACTIVE_TAG, UNSOLVED_TAG, SUBMISSIONS_CHANNEL, ACCEPTED_TAG, REJECTED_TAG, LOG_CHANNEL
 from cogs.utility import TagSelectView
-from cogs.parser_functions import archive_error, archive_thread
-
-async def send_status(channel, content):
-    # Operational messages inside archive threads are outside the parsed post body.
-    if archive_thread(channel):
-        return await channel.send(embed=discord.Embed(description=content))
-    return await channel.send(content)
-
+from cogs.parser_functions import archive_error, archive_forum, archive_thread
 
 class Management(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.archive_management.start()
+        self.community_maintenance.start()
         self.pin_ctx = app_commands.ContextMenu(name="Pin", callback=self.pin_message)
         self.bot.tree.add_command(self.pin_ctx)
 
     def cog_unload(self):
         self.bot.tree.remove_command(self.pin_ctx.name, type=self.pin_ctx.type)
-        self.archive_management.cancel()
+        self.community_maintenance.cancel()
     
-    # Open all archive threads
-    async def open_all_archived(self, run_channel: discord.TextChannel):
-        await send_status(run_channel, "Running open archived loop")
+    async def reopen_community_threads(self, run_channel: discord.TextChannel):
+        await run_channel.send("Reopening community forum threads")
         opened_posts = 0
-        guild = run_channel.guild
-        # Archive channels
-        for channel in guild.channels:
-            if isinstance(channel, discord.ForumChannel) and (channel.category_id not in NON_ARCHIVE_CATEGORIES):
-                async for thread in channel.archived_threads(limit=None):
-                    if thread.archived and not thread.flags.pinned:
-                        try:
-                            await thread.edit(archived=False)
-                            opened_posts += 1
-                            await asyncio.sleep(0.5)
-                        except discord.Forbidden:
-                            await send_status(run_channel, f"Error: Bot does not have manage threads permission to edit <#{thread.id}> in <#{channel.id}>")
-                            return
         faq_channel = self.bot.get_channel(FAQ_CHANNEL)
         # FAQ channel
         async for thread in faq_channel.archived_threads(limit=None):
@@ -53,7 +32,7 @@ class Management(commands.Cog):
                     opened_posts += 1
                     await asyncio.sleep(0.5)
                 except discord.Forbidden:
-                    await send_status(run_channel, f"Error: Bot does not have manage threads permission to edit <#{thread.id}> in <#{faq_channel.id}>")
+                    await run_channel.send(f"Error: Bot does not have manage threads permission to edit <#{thread.id}> in <#{faq_channel.id}>")
                     return
         # Submissions, corrections, help
         for forum in FORUMS:
@@ -65,24 +44,24 @@ class Management(commands.Cog):
                         opened_posts += 1
                         await asyncio.sleep(0.5)
                     except discord.Forbidden:
-                        await send_status(run_channel, f"Error: Bot does not have manage threads permission to edit <#{thread.id}> in <#{channel.id}>")
+                        await run_channel.send(f"Error: Bot does not have manage threads permission to edit <#{thread.id}> in <#{channel.id}>")
                         return
 
         if opened_posts > 0:
             report = f"**Successfully opened {opened_posts} forum post(s)**"
-            await send_status(run_channel, report)
+            await run_channel.send(report)
         else:
-            await send_status(run_channel, "No closed forum posts found in the archives")
+            await run_channel.send("No closed community forum posts found")
 
     async def close_all_resolved(self, run_channel: discord.TextChannel):
-        await send_status(run_channel, "Running close resolved loop")
+        await run_channel.send("Running close resolved loop")
         guild = run_channel.guild
         closed_posts = 0
         post_list = []
         tags = {'solved', 'rejected', 'archived', 'inactive', 'off-topic'}
 
         for channel in guild.channels:
-            if isinstance(channel, discord.ForumChannel):
+            if isinstance(channel, discord.ForumChannel) and not archive_forum(channel):
                 for thread in channel.threads:
                     if thread.archived or thread.flags.pinned or any(tag.id == ACCEPTED_TAG for tag in thread.applied_tags):
                         continue
@@ -97,7 +76,7 @@ class Management(commands.Cog):
                             post_list.append(f"*<#{thread.id}>* in <#{channel.id}>")
                             await asyncio.sleep(0.5)
                         except discord.Forbidden:
-                            await send_status(run_channel, f"Error: Bot does not have manage threads permission in <#{channel.id}>")
+                            await run_channel.send(f"Error: Bot does not have manage threads permission in <#{channel.id}>")
                             break
             
         if closed_posts > 0:
@@ -105,12 +84,12 @@ class Management(commands.Cog):
             report += "\n".join(post_list)
             if len(report) > 1000:
                 report = report[:1000] + " . . ."
-            await send_status(run_channel, report)
+            await run_channel.send(report)
         else:
-            await send_status(run_channel, "No open forum posts found that were marked as solved/archived/rejected")
+            await run_channel.send("No open forum posts found that were marked as solved/archived/rejected")
 
     async def mark_inactive(self, run_channel: discord.TextChannel):
-        await send_status(run_channel, "Running mark inactive loop")
+        await run_channel.send("Running mark inactive loop")
         help_forum = self.bot.get_channel(HELP_FORUM)
         now = discord.utils.utcnow()
         inactive_tag = help_forum.get_tag(INACTIVE_TAG)
@@ -138,10 +117,10 @@ class Management(commands.Cog):
                         pass
                 if last_msg and last_msg.author != self.bot.user:
                     await thread.send(content=f"{thread.owner.mention} was this help request solved?\nIf so please make sure to mark it as solved using `/tag_selector`")
-        await send_status(run_channel, content=f"Marked **{count}** help threads as inactive")
+        await run_channel.send(content=f"Marked **{count}** help threads as inactive")
 
     async def lock_submissions(self, run_channel: discord.TextChannel):
-        await send_status(run_channel, "Running lock submissions loop")
+        await run_channel.send("Running lock submissions loop")
         submissions = self.bot.get_channel(SUBMISSIONS_CHANNEL)
         count = 0
         for thread in submissions.threads:
@@ -156,35 +135,31 @@ class Management(commands.Cog):
                     await thread.edit(archived=False, locked=True)
                     await thread.edit(archived=True)
                     count += 1
-        await send_status(run_channel, content=f"Locked {count} rejected submission posts")
+        await run_channel.send(content=f"Locked {count} rejected submission posts")
 
     @tasks.loop(hours=12)
-    async def archive_management(self):
+    async def community_maintenance(self):
         await self.bot.wait_until_ready()
         utility_cog = self.bot.get_cog("Utility")
         logs = self.bot.get_channel(LOG_CHANNEL)
-        await utility_cog.log(title="Maintenence", message="Running periodic archive post open and resolved thread close commands", colour=discord.Color.green())
+        await utility_cog.log(title="Maintenance", message="Running periodic community forum maintenance", colour=discord.Color.green())
         await self.mark_inactive(run_channel=logs)
         await self.lock_submissions(run_channel=logs)
-        await self.open_all_archived(run_channel=logs)
+        await self.reopen_community_threads(run_channel=logs)
         await self.close_all_resolved(run_channel=logs)
 
     # Close resolved posts command
-    @app_commands.command(name="close_resolved", description="Closes all solved, rejected and archived posts")
+    @app_commands.command(name="close_resolved", description="Close resolved posts in community forums")
     @app_commands.checks.has_any_role(*HIGHER_ROLES)
     async def close_resolved(self, interaction: discord.Interaction):
+        if archive_thread(interaction.channel):
+            await interaction.response.send_message("Run this command outside the archive.", ephemeral=True)
+            return
         await interaction.response.send_message(content="Checking posts. . .", ephemeral=True)
         await self.close_all_resolved(run_channel=interaction.channel)
 
-    # Open archived posts command
-    @app_commands.command(name="open_archived", description="Opens all posts in the archive")
-    @app_commands.checks.has_any_role(*HIGHER_ROLES)
-    async def open_archived(self, interaction: discord.Interaction):
-        await interaction.response.send_message(content="Checking posts. . .", ephemeral=True)
-        await self.open_all_archived(run_channel=interaction.channel)
-
     # Tag selector command
-    @app_commands.command(name="tag_selector", description="Edit the tags of a forum post")
+    @app_commands.command(name="tag_selector", description="Edit the tags of a community forum post")
     @app_commands.describe(given_tag="The tag to apply to the channel (overrides existing tags)")
     async def selector(self, interaction: discord.Interaction, given_tag: str=""):
         utility_cog = self.bot.get_cog("Utility")
@@ -193,6 +168,9 @@ class Management(commands.Cog):
             return
         if not isinstance(interaction.channel.parent, discord.ForumChannel):
             await interaction.response.send_message(embed = discord.Embed(title = "This is not a thread in a forum channel"), ephemeral = True)
+            return
+        if archive_thread(interaction.channel):
+            await interaction.response.send_message("Manage this archive post on the website.", ephemeral=True)
             return
         in_help_forum = interaction.channel.parent_id == HELP_FORUM
         has_higher_role = any(role.id in STAFF_ROLES for role in interaction.user.roles)
@@ -214,7 +192,7 @@ class Management(commands.Cog):
                     break
             await interaction.response.defer(ephemeral=True)
             try:
-                await interaction.client.get_cog("Parser").change_metadata(thread, applied_tags=[applied_tag])
+                await thread.edit(applied_tags=[applied_tag])
             except Exception as error:
                 await archive_error(interaction, error)
                 return

@@ -1,9 +1,26 @@
-import discord
+import os
 import re
+
+import discord
+from dotenv import load_dotenv
+
+
+load_dotenv()
+
+
+def _discord_id(value: str, setting: str) -> int:
+    value = value.strip()
+    if re.fullmatch(r"[1-9][0-9]{0,19}", value):
+        discord_id = int(value)
+        if discord_id < 1 << 64:
+            return discord_id
+    raise ValueError(f"{setting} must contain positive Discord IDs.")
+
 
 # Constants
 
-ARCHIVE_GUILD_ID = 1161803566265143306
+_archive_guild = os.getenv("ARCHIVE_GUILD_ID", "").strip()
+ARCHIVE_GUILD_ID = _discord_id(_archive_guild, "ARCHIVE_GUILD_ID") if _archive_guild else 1161803566265143306
 MODERATOR_ID = 1161821342514036776
 ARCHIVER_ID = 1162049503503863808
 HELPER_ID = 1378983578251300934
@@ -11,24 +28,25 @@ DEVELOPER_ID = 1549864894017572873
 ARCHIVED_DESIGNER = 1172971681527111700
 SUBMITTER = 1172971622240620594
 HIGHER_ROLES = {MODERATOR_ID, ARCHIVER_ID}
-PARSE_ROLES = HIGHER_ROLES | {DEVELOPER_ID}
 STAFF_ROLES = {MODERATOR_ID, ARCHIVER_ID,HELPER_ID}
 NO_CHAT = 1390906563505684591
 LOG_CHANNEL = 1343664979831820368 # Bot-logs
 ARCHIVER_CHAT = 1163451952827478056
 BOT_DM_THREAD = 1473708689461477641
 FILE_LINK_DUMP_THREAD = 1315522702492172300
-NON_ARCHIVE_CATEGORIES = {1355756508394160229, 1184256131141484724, 1163087048173965402, 1378966923152195655, 1182932696662560798, 1374225342948053032, 1161803873317568583, 1543131452814663812} # Archived, Voice, Community, Help, Staff, Decisions and Votes, Important, Archive Updates
 MAIN_ARCHIVE_CATEGORIES = {1162047368917692460, 1162048271393505440, 1162047650355482777, 1162355688014622800, 1162094819875762236, 1173052495346552892} #Monsters, Creatures, Agriculture, Blocks&Items, Item processing, Infrastructure
 NICHE_ARCHIVE_CATEGORIES = {1362305250182172672} # Niche & Legacy
-ARCHIVE_CATEGORIES = MAIN_ARCHIVE_CATEGORIES | NICHE_ARCHIVE_CATEGORIES
+_archive_categories = os.getenv("ARCHIVE_CATEGORIES", "").strip()
+ARCHIVE_CATEGORIES = (
+    {_discord_id(category, "ARCHIVE_CATEGORIES") for category in _archive_categories.split(",")}
+    if _archive_categories else MAIN_ARCHIVE_CATEGORIES | NICHE_ARCHIVE_CATEGORIES
+)
 SUBMISSIONS_CHANNEL = 1161814713496256643
 SUBMISSIONS_TRACKER_CHANNEL = 1394308822926889060
 DEVELOPMENT_FORUM = 1420135695800074260
 ALLOWED_FORUMS = {DEVELOPMENT_FORUM, SUBMISSIONS_CHANNEL}
 SNAPSHOT_CHANNEL = 1353055573935132703
 ARCHIVE_CORRECTIONS = 1284851559947305052
-ARCHIVE_UPDATES = 1235473478371643412
 HELP_CHANNEL = 1184131874596081764
 HELP_FORUM = 1378037810975473846
 FAQ_CHANNEL = 1365424262810177546
@@ -51,7 +69,6 @@ UPPER_TAGS = {"Accepted", "Rejected", "Solved", "Pending", "Archived"}
 TESTING_EMOJI = "🧪"
 CLOCK_EMOJI = "🕥"
 CROSS_EMOJI = "❌"
-ILLEGAL_COMPONENTS = {"@everyone", "@here"}
 MESSAGES_LIST = "messages.json"
 BLACKLIST = "blacklist.json"
 DISCORD_CHAR_LIMIT = 2000
@@ -106,28 +123,18 @@ COMMANDS_LIST = '''
 ## Archive lookup:
 **/find**: Search by title or enter a base-36 post ID to share its website link in chat
 ## Helper commands:
-**/tag_selector**: Set the tags of the current submission/archive corrections/ help forum post
+**/tag_selector**: Set the tags of the current community forum post
 **Pin** *(App command)*: Pin the selected message
 ## Archiver commands:
-**/close_resolved**: Close all solved, rejected, archived, inactive or off-topic posts (excluding accepted posts)
-**/close_archived**: Close all open posts in the archive channels
-**/delete_post**: Request Discord thread deletion and retain the indexed archive design
-**/edit_post_title**: Send a title edit request to archiver chat for another archiver to approve
+**/sync_post**: Queue a fresh Discord render of one published archive post
+**/sync_archive**: Queue a full Discord sync of published posts for conversion or recovery
+**/close_resolved**: Close resolved posts in community forums
 **/track**: Make a post in #submission-tracker for the submission post you are in
 **/tracker_list**: Resend the submission tracker list, clearing the older one
-**/move_post**: Move an archive post to another forum while keeping its post ID
-**/link_post**: Link a base-36 post ID to a replacement thread
-**/restore_post**: Request restoration of a deleted Discord thread by base-36 post ID for another archiver or moderator to approve
-**/render_from_db**: Preview an archive post by base-36 ID in the current channel
-**/parse_post**: Resync an archive post by thread, Discord thread ID, or base-36 post ID
-**/rebuild_site**: Request a rebuild of the archive website
-**Edit** *(App command)*: Edit a message sent by the bot
-**Delete** *(App command)*: Send a delete request to archiver chat for another archiver to approve
-**Publish post** *(App command)*: Create a new thread in the archives with the selected message as the starter
-**Append post** *(App command)*: Append the selected message to an existing archive post
-**Crosslink** *(App command)*: Crosspost an original archive post to another forum
+**Edit** *(App command)*: Edit a bot message outside the archive
+**Delete** *(App command)*: Request deletion of a bot message outside the archive
 ## Mod commands:
-**/send**: Send a message or embed through the bot to the current channel
+**/send**: Send a message or embed through the bot outside the archive
 **/restart**: Restart and update the bot
 **/servers**: Sends the list of other archives to the current channel
 '''
