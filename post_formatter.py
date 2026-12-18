@@ -102,12 +102,13 @@ def _contributors(entries):
         channel_url = _clean_media_url(entry["channel_link"]) if entry.get("channel_link") else ""
         if user_id:
             label = _link(label or f"Discord user {user_id}", f"https://discord.com/users/{user_id}")
-            if channel_url:
-                label += f" ({_link('Channel', channel_url)})"
-        elif channel_url and label:
-            label = _link(label, channel_url)
 
-        _, contributions = contributors.setdefault(user_id or label, (label, []))
+        key = user_id or (label, channel_url)
+        _, channels, contributions = contributors.setdefault(key, (label, [], []))
+        if channel_url:
+            channel = _link("`Channel`", channel_url)
+            if channel not in channels:
+                channels.append(channel)
         contribution = entry.get("contribution", "").strip().rstrip(".")
         if contribution:
             if entry.get("contribution_link"):
@@ -116,7 +117,8 @@ def _contributors(entries):
                 contributions.append(contribution)
 
     lines = []
-    for label, contributions in contributors.values():
+    for label, channels, contributions in contributors.values():
+        label = " ".join(filter(None, (label, *channels)))
         if not label:
             continue
         if contributions:
@@ -410,7 +412,7 @@ def _file_group(nodes, singular, plural, *, include_view=False):
     return [f"- {plural}:", *_file_tree(nodes, depth=1, include_view=include_view)]
 
 
-def _files(files, website_url, *, image_count):
+def _files(files, website_url, *, images):
     schematics = files.get("schematics", [])
     worlds = files.get("world_downloads", [])
     schematic_count = sum(1 for _ in _file_nodes(schematics))
@@ -424,10 +426,11 @@ def _files(files, website_url, *, image_count):
         lines.append(f"- {_link('World Downloads', world_browser_url)}")
     else:
         lines.extend(_file_group(worlds, "World Download", "World Downloads"))
-    if website_url and image_count:
-        label = "Image" if image_count == 1 else "Images"
+    if len(images) == 1:
+        lines.append(f"- {_link('Image', images[0])}")
+    elif website_url and images:
         gallery_url = website_url.rstrip("/") + "?tab=gallery"
-        lines.append(f"- {_link(label, gallery_url)}")
+        lines.append(f"- {_link('Images', gallery_url)}")
 
     return lines
 
@@ -513,7 +516,7 @@ def _post_sections(design, post_id, top_message_url=None, *, manual_measurements
         (str(figure["figure_number"]), _file_url(figure["url"]))
         for figure in sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
     ]
-    file_rows = _files(files, website_url, image_count=len(images))
+    file_rows = _files(files, website_url, images=images)
     text_sections = _sections(post, file_rows, dict(figures), manual_rates)
     sections = []
     if images:
