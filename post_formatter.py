@@ -111,6 +111,12 @@ CONTRIBUTOR_EMOJI = re.compile(
     r"<a?:[A-Za-z0-9_]+:[0-9]+>|[#*0-9]\ufe0f?\u20e3|"
     rf"[\U0001f1e6-\U0001f1ff]{{2}}|{EMOJI_UNIT}(?:\u200d{EMOJI_UNIT})*"
 )
+INLINE_FORMAT_SPAN = re.compile(
+    r"_(?:__|[^_\n])+?_(?a:\b)|\*(?=\S)(?:\*\*|[^*\n])+?(?<=\S)\*"
+    r"|(?P<paired>__|\*\*|~~|\|\|).+?(?P=paired)"
+    r"|(?P<backticks>`+).*?[^`\n](?P=backticks)"
+)
+INLINE_FORMAT_MARKER = re.compile(r"[_*`~|]")
 
 
 def _url(link):
@@ -136,9 +142,46 @@ def _link(label, url):
     return f"[{label}](<{url}>)"
 
 
-def _contributor_profile_link(name, user_id):
-    url = f"https://discord.com/users/{user_id}"
-    name = name or ""
+def _link_without_formatting(text, url):
+    boundaries = [marker.start() for marker in INLINE_FORMAT_MARKER.finditer(text)]
+    links = []
+    start = 0
+    while start < len(text):
+        end = len(text)
+        if INLINE_FORMAT_SPAN.search(text[start:].strip()):
+            # Try the longest prefixes first. Shorter prefixes can change Markdown word boundaries.
+            end = next(
+                boundary for boundary in reversed(boundaries)
+                if boundary > start and not INLINE_FORMAT_SPAN.search(text[start:boundary].strip())
+            )
+        part = text[start:end]
+        if label := part.strip():
+            leading, _, trailing = part.partition(label)
+            part = leading + _link(label, url) + trailing
+        links.append(part)
+        start = end
+    return "".join(links)
+
+
+def _link_literal_text(text, url, *, fallback=""):
+    parts = re.split(r"([\\\[\]])", text)
+    has_link = False
+    for index, part in enumerate(parts):
+        if index % 2:
+            # Discord can display the backslash when these characters are escaped inside links.
+            parts[index] = "\\" + part
+        elif part.strip():
+            parts[index] = _link_without_formatting(part, url)
+            has_link = True
+    label = "".join(parts)
+    return f"{label} ({_link(fallback, url)})" if fallback and not has_link else label
+
+
+def _contributor_label(name, url=""):
+    if url and re.fullmatch(r"[_*`~|\s]+", name) and INLINE_FORMAT_SPAN.search(name):
+        # Keep each link too short to contain a complete Markdown span.
+        return re.sub(r"[_*`~|]{1,2}", lambda match: _link(match[0], url), name)
+
     parts = []
     cursor = 0
     for emoji in CONTRIBUTOR_EMOJI.finditer(name):
@@ -150,16 +193,24 @@ def _contributor_profile_link(name, user_id):
         cursor = end
     parts.append(name[cursor:])
 
-    if not any(part.strip() for part in parts[::2]):
-        label = name.strip()
-        return _link(f"`{label}`" if label else f"Discord user {user_id}", url)
+    text = "".join(parts[::2]).strip()
+    if url and not text:
+        return _link(f"`{name.strip()}`", url)
 
-    # The emoji stay outside the links between text fragments.
+    # Format the text fragments independently to preserve Discord's emoji tokens.
     for index in range(0, len(parts), 2):
         if label := parts[index].strip():
             leading, _, trailing = parts[index].partition(label)
-            parts[index] = leading + _link(label, url) + trailing
-    return "".join(parts)
+            if url:
+                label = _link_literal_text(label, url)
+            else:
+                label = re.sub(r"([\\\[\]_*`~|<>]|^(?:-#?|\+|#{1,3})(?=\s))", r"\\\1", label)
+                label = re.sub(r"^(\d+)([.)])(?=\s)", r"\1\\\2", label)
+            parts[index] = leading + label + trailing
+    label = "".join(parts)
+    if url and not re.sub(r"[\\\[\]]", "", text).strip():
+        label += f" ({_link('Link', url)})"
+    return label
 
 
 def _title_case(text, small_words):
@@ -173,15 +224,17 @@ def _contributors(entries):
     contributors = {}
     for entry in entries:
         user_id = entry.get("id")
-        label = entry.get("name", "")
+        name = (entry.get("name") or "").strip()
         channel_url = _clean_media_url(entry["channel_link"]) if entry.get("channel_link") else ""
         if user_id:
-            label = _contributor_profile_link(label, user_id)
+            label = _contributor_label(name or f"Discord user {user_id}", f"https://discord.com/users/{user_id}")
+        else:
+            label = _contributor_label(name or ("Channel" if channel_url else ""), channel_url)
 
-        key = user_id or (label, channel_url)
+        key = user_id or (name, channel_url)
         _, channels, contributions = contributors.setdefault(key, (label, [], []))
-        if channel_url:
-            channel = _link("`Channel`", channel_url)
+        if user_id and channel_url:
+            channel = f"({_link('Channel', channel_url)})"
             if channel not in channels:
                 channels.append(channel)
         contribution = entry.get("contribution", "").strip().rstrip(".")
@@ -425,10 +478,8 @@ def _inline_links(text, figure_urls):
         name = " ".join(unquote(parts.path.rsplit("/", 1)[-1]).splitlines())
         if not name or ("." not in name and not parts.path.startswith("/attachments/")):
             return match[0]
-        delimiter = "`" * (1 + max(map(len, re.findall(r"`+", name)), default=0))
-        label = f"{delimiter} {name} {delimiter}" if delimiter != "`" else f"`{name}`"
         punctuation = bare[len(url):] if bare else ""
-        return f"[{label}](<{_file_url(url)}>){punctuation}"
+        return _link_literal_text(name, _file_url(url), fallback="File") + punctuation
 
     return INLINE_LINK_RE.sub(replace, text)
 
@@ -446,7 +497,7 @@ def _file_link(node, fallback, *, include_view=False):
         note = label[1]
     link = _link(note or fallback, _file_url(node["url"]))
     if include_view and (viewer_url := _schematic_viewer_url(node)):
-        link += f" [`[View]`](<{viewer_url}>)"
+        link += f" ({_link('View', viewer_url)})"
     return link
 
 
