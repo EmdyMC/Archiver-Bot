@@ -29,6 +29,10 @@ Discord archive posts link to files. Use permanent file URLs such as `cdn.tmcc.d
 
 The bot claims the queue row by clearing `pending` and setting a temporary lease. If another edit arrives during the run, the site's upsert sets `pending` again while retaining the lease. The current worker releases its claim without clearing the new pending work. The next pass reads the latest design, so multiple edits can collapse into one Discord update. A successful run deletes the queue row only when `pending` is still false.
 
+### Rate visibility
+
+Each row in `post_data.rates.drops` or `post_data.rates.consumption` can carry a boolean `hide_in_discord`. The Discord formatter skips the row when the value is `true`. Treat an omitted field as `false`. Preserve the field when saving a rate or sending it to the draft preview. In the site editor, the **Hide in Discord** checkbox defaults to unchecked. Render all rate rows on the website. Rate notes and figures render normally in Discord.
+
 ## HTTP API
 
 Set `HTTP_PORT=8080` and set `HTTP_TOKEN` to a shared secret before starting the bot to enable the API on `127.0.0.1`. Configure the site backend to send `Authorization: Bearer <token>` with every request. Leave `HTTP_PORT` unset to disable the API. The bot exits at startup if the port is set and the token is missing.

@@ -14,7 +14,6 @@ from archive_ids import decode_post_id, encode_post_id, post_website_url
 from archive_store import ArchiveError, ArchiveStore
 from constants import ARCHIVE_CATEGORIES, HIGHER_ROLES
 from discord_sync import DiscordSyncWorker
-from manual_measurements import load_manual_measurements
 from post_formatter import ACTION_ROW, BUTTON, MEDIA_GALLERY, SEPARATOR, TEXT_DISPLAY, plan_post
 from post_title_search import PostTitleSearch
 
@@ -51,9 +50,9 @@ def _rendered_post_component(component):
     raise ArchiveError(f"Unsupported render component type {component_type}.")
 
 
-def rendered_post_views(design, *, top_message_url=None, manual_measurements=None):
+def rendered_post_views(design, *, top_message_url=None):
     views = []
-    plan = plan_post(design, top_message_url=top_message_url, manual_measurements=manual_measurements)
+    plan = plan_post(design, top_message_url=top_message_url)
     for message in plan["messages"]:
         view = discord.ui.LayoutView()
         for component in message["components"]:
@@ -229,13 +228,10 @@ class Parser(commands.Cog):
             if not isinstance(post_data, dict) or not post_data:
                 raise ArchiveError(f"Post #{display_id} has no design data to render.")
 
-            measurements = await asyncio.to_thread(load_manual_measurements)
-            views = rendered_post_views(design, manual_measurements=measurements)
+            views = rendered_post_views(design)
             top_message = await channel.send(view=views[0], allowed_mentions=allowed_mentions)
             posted.append(top_message)
-            footer_view = rendered_post_views(
-                design, top_message_url=top_message.jump_url, manual_measurements=measurements,
-            )[-1]
+            footer_view = rendered_post_views(design, top_message_url=top_message.jump_url)[-1]
             if len(views) == 1:
                 await top_message.edit(view=footer_view, allowed_mentions=allowed_mentions)
             else:

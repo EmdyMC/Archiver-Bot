@@ -4,7 +4,7 @@ format_post returns a continuous Markdown preview. plan_post returns the
 starter and reply previews plus Discord API message bodies in posting order.
 For a bare post_data dictionary, supply the decimal post_id to include the
 website link, link to the browsers for more than six schematics or nested
-world downloads, and match manual rates.
+world downloads.
 """
 
 import argparse
@@ -12,7 +12,6 @@ import json
 import re
 import unicodedata
 from decimal import Decimal, ROUND_HALF_UP
-from pathlib import Path
 from urllib.parse import unquote, unquote_plus, urlencode, urlsplit
 
 from archive_ids import post_website_url
@@ -323,25 +322,9 @@ def _subsection(title, lines):
     return [f"### {title}", *lines] if lines else []
 
 
-def _archive_rate_rows(rows, manual_rows):
-    for row in rows:
-        measurement = next((
-            manual for manual in manual_rows
-            if all(row.get(field) == value for field, value in manual.items()
-                   if field not in {"archived_amount", "note"})
-        ), None)
-        if measurement is None:
-            yield row
-        elif "archived_amount" in measurement:
-            # The same rate was written in the archive before the manual value was merged.
-            yield {**row, "amount": measurement["archived_amount"]}
-
-
-def _rates(rates, manual_rates):
-    drops = list(_archive_rate_rows(rates.get("drops", []), manual_rates.get("drops", [])))
-    consumed = _archive_rate_rows(rates.get("consumption", []), manual_rates.get("consumption", []))
-    manual_notes = [_text_lines([note]) for note in manual_rates.get("notes", [])]
-    notes = [note for note in rates.get("notes", []) if _text_lines([note]) not in manual_notes]
+def _rates(rates):
+    drops = [rate for rate in rates.get("drops", []) if rate.get("hide_in_discord") is not True]
+    consumed = (rate for rate in rates.get("consumption", []) if rate.get("hide_in_discord") is not True)
     total_indexes = {
         index for index, rate in enumerate(drops)
         if not rate.get("version") and not rate.get("variants")
@@ -353,7 +336,7 @@ def _rates(rates, manual_rates):
     return (
         _rate_lines(ordered)
         + _subsection("Consumes", _rate_lines(consumed))
-        + _subsection("Notes", _text_lines(notes))
+        + _subsection("Notes", _text_lines(rates.get("notes", [])))
     )
 
 
@@ -521,13 +504,13 @@ def _files(files, website_url, *, images):
     return lines
 
 
-def _sections(post, file_rows, figure_urls, manual_rates):
+def _sections(post, file_rows, figure_urls):
     instructions = post.get("instructions") or {}
     candidates = [
         ("Designers", _contributors(post.get("designers", []))),
         ("Credits", _contributors(post.get("credits", []))),
         ("Versions", _versions(post.get("versions", {}))),
-        ("Rates", _rates(post.get("rates") or {}, manual_rates)),
+        ("Rates", _rates(post.get("rates") or {})),
         ("Lag Info", _lag_info(post.get("lag_info") or {})),
         ("Video Links", [
             "- " + _link(
@@ -586,16 +569,9 @@ def _link_button(label, url):
     return {"type": BUTTON, "style": LINK_BUTTON_STYLE, "label": label, "url": url}
 
 
-def _post_sections(design, post_id, top_message_url=None, *, manual_measurements=None):
+def _post_sections(design, post_id, top_message_url=None):
     post = design.get("post_data", design)
     website_url = _website_url(design, post_id)
-    if manual_measurements is None:
-        try:
-            with Path(__file__).with_name("manual_measurements.json").open(encoding="utf-8") as source:
-                manual_measurements = json.load(source)
-        except FileNotFoundError:
-            manual_measurements = {}
-    manual_rates = manual_measurements.get(str(post_id or design.get("post_id")), {}).get("rates", {})
     files = post.get("files", {})
     images = [_file_url(node["url"]) for node in _file_nodes(files.get("images", []))]
     figures = [
@@ -603,7 +579,7 @@ def _post_sections(design, post_id, top_message_url=None, *, manual_measurements
         for figure in sorted(post.get("figures", []), key=lambda figure: figure["figure_number"])
     ]
     file_rows = _files(files, website_url, images=images)
-    text_sections = _sections(post, file_rows, dict(figures), manual_rates)
+    text_sections = _sections(post, file_rows, dict(figures))
     sections = []
     if images:
         first_image_components = [_media_gallery(images[:1])]
@@ -661,9 +637,9 @@ def _component_markdown(components):
     )
 
 
-def format_post(design, *, post_id=None, manual_measurements=None):
+def format_post(design, *, post_id=None):
     """Return the continuous Markdown preview in section order."""
-    sections, figure_sections = _post_sections(design, post_id, manual_measurements=manual_measurements)
+    sections, figure_sections = _post_sections(design, post_id)
     return _component_markdown(
         component for _, groups in sections + figure_sections for group in groups for component in group
     )
@@ -761,15 +737,11 @@ def _section_components(title, groups, max_length):
     yield from _pack_components(parts, max_length)
 
 
-def plan_post(
-    design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, top_message_url=None, manual_measurements=None,
-):
+def plan_post(design, *, post_id=None, max_length=TEXT_DISPLAY_LIMIT, top_message_url=None):
     """Return Markdown previews and Discord message bodies with an optional jump link."""
     if not 1 <= max_length <= TEXT_DISPLAY_LIMIT:
         raise ValueError(f"max_length must be between 1 and {TEXT_DISPLAY_LIMIT}.")
-    sections, figure_sections = _post_sections(
-        design, post_id, top_message_url, manual_measurements=manual_measurements,
-    )
+    sections, figure_sections = _post_sections(design, post_id, top_message_url)
     if not sections:
         if not figure_sections:
             raise ValueError("The record has no Discord post content.")
@@ -800,7 +772,6 @@ def _main():
     cli.add_argument("--post-id", type=int, help="Decimal post ID for a bare post_data object")
     cli.add_argument("--plan", action="store_true", help="Print the Discord Components V2 message plan as JSON")
     cli.add_argument("--top-message-url", help="Include a Jump to Top button in the message plan")
-    cli.add_argument("--manual-measurements", type=Path, help="Use a manual measurements file from another directory")
     args = cli.parse_args()
 
     try:
@@ -818,19 +789,11 @@ def _main():
             design = matches[0]
         if not isinstance(design, dict):
             cli.error("expected a JSON object or a design export")
-        manual_measurements = None
-        if args.manual_measurements:
-            with args.manual_measurements.open(encoding="utf-8") as source:
-                manual_measurements = json.load(source)
-
         if args.plan:
-            plan = plan_post(
-                design, post_id=args.post_id, top_message_url=args.top_message_url,
-                manual_measurements=manual_measurements,
-            )
+            plan = plan_post(design, post_id=args.post_id, top_message_url=args.top_message_url)
             print(json.dumps(plan, indent=2, ensure_ascii=False))
         else:
-            print(format_post(design, post_id=args.post_id, manual_measurements=manual_measurements))
+            print(format_post(design, post_id=args.post_id))
     except (OSError, ValueError, KeyError, TypeError) as error:
         cli.error(str(error))
 

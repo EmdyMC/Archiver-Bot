@@ -21,7 +21,6 @@ from archive_ids import MAX_ARCHIVE_ID, encode_post_id, post_website_url
 from archive_store import ArchiveError
 from constants import ARCHIVE_CATEGORIES, ARCHIVE_GUILD_ID
 from discord_sync_queue import JOB_SECONDS, POLL_SECONDS, SyncClaimLost
-from manual_measurements import load_manual_measurements
 
 
 logger = logging.getLogger(__name__)
@@ -278,8 +277,7 @@ class DiscordSyncWorker:
         retained_design = design and design.get("is_deleted") is not True
         if retained_design and design.get("is_unpublished") is not True:
             destinations = await self.destinations(design, copies)
-            measurements = load_manual_measurements()
-            views = self.render_design(design, measurements)
+            views = self.render_design(design)
 
         prior_threads = {forum_id: copies.get(forum_id, {}).get("thread_id") for forum_id in old_forums}
         changes = []
@@ -329,7 +327,7 @@ class DiscordSyncWorker:
                 thread = await self.create_thread(job, forum, title, tags, copy, http)
             legacy_replies = legacy_reply_texts if str(thread.id) == identity.get("thread_id") else ()
             changes.extend(await self.render_thread(
-                job, thread, design, tags, measurements, copy, http, legacy_replies, title=title,
+                job, thread, design, tags, copy, http, legacy_replies, title=title,
             ))
 
         # A move creates and renders all destinations before removing former copies.
@@ -474,11 +472,11 @@ class DiscordSyncWorker:
             raise ArchiveError(f"Provide up to five tags for forum {forum.id}.")
         return list(tags.values())
 
-    def render_design(self, design, measurements, top_url=None):
+    def render_design(self, design, top_url=None):
         if not isinstance(design.get("post_data"), dict) or not design["post_data"]:
             raise ArchiveError("The design has no post_data to render.")
         try:
-            return self.render(design, top_message_url=top_url, manual_measurements=measurements)
+            return self.render(design, top_message_url=top_url)
         except (KeyError, TypeError, ValueError) as exc:
             raise ArchiveError(f"Could not render post_data: {exc}") from exc
 
@@ -520,7 +518,7 @@ class DiscordSyncWorker:
         starter = await self.parser.starter(thread)
         return starter is not None and starter.author.id == self.bot.user.id and starter.content == attempt["marker"]
 
-    async def render_thread(self, job, thread, design, tags, measurements, copy, http, legacy_replies=(), *, title):
+    async def render_thread(self, job, thread, design, tags, copy, http, legacy_replies=(), *, title):
         forum_id = str(thread.parent_id)
         thread_id = str(thread.id)
         starter = await self.parser.starter(thread)
@@ -528,7 +526,7 @@ class DiscordSyncWorker:
             raise NeedsReview("The existing forum starter must be owned by this bot to update it in place.")
         if starter.attachments:
             raise NeedsReview("The existing starter has attachments. Migrate its assets before converting it to Components V2.")
-        views = self.render_design(design, measurements, starter.jump_url)
+        views = self.render_design(design, starter.jump_url)
         components = [view.to_components() for view in views]
         payload = json.dumps(components, sort_keys=True)
         digest = hashlib.sha256(payload.encode()).hexdigest()
