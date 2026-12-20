@@ -292,7 +292,17 @@ def _rate_lines(rates):
             rows.append((headings, f"{label}: {value}"))
             hourly = (headings, label) if interval == "h" or interval.endswith("/h") else None
 
-    return _grouped_bullets(rows)
+    # Keep headings in first-seen order and collect later rows under the same path.
+    first_seen = {}
+    ordered_rows = []
+    for index, (headings, text) in enumerate(rows):
+        path = tuple(headings)
+        order = tuple(
+            first_seen.setdefault(path[:depth], index) for depth in range(1, len(path) + 1)
+        )
+        ordered_rows.append(((*order, index), headings, text))
+    ordered_rows.sort(key=lambda row: row[0])
+    return _grouped_bullets((headings, text) for _, headings, text in ordered_rows)
 
 
 def _text_lines(nodes, depth=0, usage=False):
