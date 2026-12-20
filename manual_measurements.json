@@ -49,7 +49,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5344.8,
+          "amount": 5340,
           "interval": "h",
           "note": "",
           "variants": [
@@ -65,7 +65,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5344.8,
+          "amount": 5340,
           "interval": "h",
           "note": "",
           "variants": [
@@ -81,7 +81,7 @@
             ]
           },
           "conditions": "",
-          "amount": 10843.2,
+          "amount": 10840,
           "interval": "h",
           "note": "",
           "variants": [
@@ -97,7 +97,7 @@
             ]
           },
           "conditions": "",
-          "amount": 15659.9,
+          "amount": 15660,
           "interval": "h",
           "note": "",
           "variants": [
@@ -113,7 +113,7 @@
             ]
           },
           "conditions": "",
-          "amount": 15659.9,
+          "amount": 15660,
           "interval": "h",
           "note": "",
           "variants": [
@@ -161,7 +161,7 @@
             ]
           },
           "conditions": "",
-          "amount": 32095.8,
+          "amount": 32100,
           "interval": "h",
           "note": "",
           "variants": [
@@ -177,7 +177,7 @@
             ]
           },
           "conditions": "",
-          "amount": 20100.2,
+          "amount": 20100,
           "interval": "h",
           "note": "",
           "variants": [
@@ -193,7 +193,7 @@
             ]
           },
           "conditions": "",
-          "amount": 20100.2,
+          "amount": 20100,
           "interval": "h",
           "note": "",
           "variants": [
@@ -241,7 +241,7 @@
             ]
           },
           "conditions": "",
-          "amount": 41803,
+          "amount": 41800,
           "interval": "h",
           "note": "",
           "variants": [
@@ -259,7 +259,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5290.3,
+          "amount": 5290,
           "interval": "h",
           "note": "",
           "variants": [
@@ -291,7 +291,7 @@
             ]
           },
           "conditions": "",
-          "amount": 14945,
+          "amount": 14950,
           "interval": "h",
           "note": "",
           "variants": [
@@ -4528,7 +4528,7 @@
           "variants": [],
           "version": "",
           "conditions": "256+ turtles",
-          "amount": 1069.5,
+          "amount": 1070,
           "interval": "h",
           "note": ""
         }
@@ -5492,7 +5492,7 @@
             ]
           },
           "conditions": "",
-          "amount": 132500.9,
+          "amount": 132500,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5506,7 +5506,7 @@
             ]
           },
           "conditions": "",
-          "amount": 132375.4,
+          "amount": 132380,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5520,7 +5520,7 @@
             ]
           },
           "conditions": "",
-          "amount": 55223,
+          "amount": 55220,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5534,7 +5534,7 @@
             ]
           },
           "conditions": "",
-          "amount": 55257.2,
+          "amount": 55260,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5548,7 +5548,7 @@
             ]
           },
           "conditions": "",
-          "amount": 46985.2,
+          "amount": 46990,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5562,7 +5562,7 @@
             ]
           },
           "conditions": "",
-          "amount": 22066.4,
+          "amount": 22070,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5576,7 +5576,7 @@
             ]
           },
           "conditions": "",
-          "amount": 11033.2,
+          "amount": 11030,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5590,7 +5590,7 @@
             ]
           },
           "conditions": "",
-          "amount": 455441.3,
+          "amount": 455440,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5617,7 +5617,7 @@
             ]
           },
           "conditions": "",
-          "amount": 13821.2,
+          "amount": 13820,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5631,7 +5631,7 @@
             ]
           },
           "conditions": "",
-          "amount": 13695.5,
+          "amount": 13700,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5645,7 +5645,7 @@
             ]
           },
           "conditions": "",
-          "amount": 10542.8,
+          "amount": 10540,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5659,7 +5659,7 @@
             ]
           },
           "conditions": "",
-          "amount": 6530.5,
+          "amount": 6530,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5673,7 +5673,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5846.2,
+          "amount": 5850,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5687,7 +5687,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5821,
+          "amount": 5820,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5701,7 +5701,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5002.13,
+          "amount": 5000,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5715,7 +5715,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3530.92,
+          "amount": 3530,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5729,7 +5729,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3510.4,
+          "amount": 3510,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5743,7 +5743,7 @@
             ]
           },
           "conditions": "",
-          "amount": 2328.5,
+          "amount": 2330,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5757,7 +5757,7 @@
             ]
           },
           "conditions": "",
-          "amount": 1171,
+          "amount": 1170,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5771,7 +5771,7 @@
             ]
           },
           "conditions": "",
-          "amount": 1176.2,
+          "amount": 1180,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5855,7 +5855,7 @@
             ]
           },
           "conditions": "",
-          "amount": 74890.45,
+          "amount": 74890,
           "archived_amount": 74890,
           "interval": "h",
           "note": "",
@@ -5893,7 +5893,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3457,
+          "amount": 3460,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5907,7 +5907,7 @@
             ]
           },
           "conditions": "",
-          "amount": 12401,
+          "amount": 12400,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5921,7 +5921,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5568,
+          "amount": 5570,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5935,7 +5935,7 @@
             ]
           },
           "conditions": "",
-          "amount": 6938,
+          "amount": 6940,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5949,7 +5949,7 @@
             ]
           },
           "conditions": "",
-          "amount": 20803,
+          "amount": 20800,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5963,7 +5963,7 @@
             ]
           },
           "conditions": "",
-          "amount": 27569.4,
+          "amount": 27570,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5977,7 +5977,7 @@
             ]
           },
           "conditions": "",
-          "amount": 27620.4,
+          "amount": 27620,
           "interval": "h",
           "note": "",
           "variants": []
@@ -5991,7 +5991,7 @@
             ]
           },
           "conditions": "",
-          "amount": 55137.5,
+          "amount": 55140,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6005,7 +6005,7 @@
             ]
           },
           "conditions": "",
-          "amount": 82974.1,
+          "amount": 82970,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6019,7 +6019,7 @@
             ]
           },
           "conditions": "",
-          "amount": 82929.1,
+          "amount": 82930,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6047,7 +6047,7 @@
             ]
           },
           "conditions": "",
-          "amount": 138365,
+          "amount": 138370,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6061,7 +6061,7 @@
             ]
           },
           "conditions": "",
-          "amount": 137583,
+          "amount": 137580,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6075,7 +6075,7 @@
             ]
           },
           "conditions": "",
-          "amount": 159773.4,
+          "amount": 159770,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6089,7 +6089,7 @@
             ]
           },
           "conditions": "",
-          "amount": 249116.5,
+          "amount": 249120,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6103,7 +6103,7 @@
             ]
           },
           "conditions": "",
-          "amount": 331473.1,
+          "amount": 331470,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6117,7 +6117,7 @@
             ]
           },
           "conditions": "",
-          "amount": 331905.1,
+          "amount": 331910,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6131,7 +6131,7 @@
             ]
           },
           "conditions": "",
-          "amount": 1791033.6,
+          "amount": 1790000,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6158,7 +6158,7 @@
             ]
           },
           "conditions": "",
-          "amount": 82901.7,
+          "amount": 82900,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6172,7 +6172,7 @@
             ]
           },
           "conditions": "",
-          "amount": 82712.4,
+          "amount": 82710,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6186,7 +6186,7 @@
             ]
           },
           "conditions": "",
-          "amount": 53284,
+          "amount": 53280,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6200,7 +6200,7 @@
             ]
           },
           "conditions": "",
-          "amount": 38676,
+          "amount": 38680,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6214,7 +6214,7 @@
             ]
           },
           "conditions": "",
-          "amount": 34572.1,
+          "amount": 34570,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6228,7 +6228,7 @@
             ]
           },
           "conditions": "",
-          "amount": 34567.4,
+          "amount": 34570,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6242,7 +6242,7 @@
             ]
           },
           "conditions": "",
-          "amount": 29343.6,
+          "amount": 29340,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6256,7 +6256,7 @@
             ]
           },
           "conditions": "",
-          "amount": 20722.4,
+          "amount": 20720,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6270,7 +6270,7 @@
             ]
           },
           "conditions": "",
-          "amount": 20636.8,
+          "amount": 20640,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6284,7 +6284,7 @@
             ]
           },
           "conditions": "",
-          "amount": 13799.3,
+          "amount": 13800,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6298,7 +6298,7 @@
             ]
           },
           "conditions": "",
-          "amount": 6918.1,
+          "amount": 6920,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6312,7 +6312,7 @@
             ]
           },
           "conditions": "",
-          "amount": 6907.4,
+          "amount": 6910,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6326,7 +6326,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5197.4,
+          "amount": 5200,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6340,7 +6340,7 @@
             ]
           },
           "conditions": "",
-          "amount": 430238.6,
+          "amount": 430240,
           "interval": "h",
           "note": "",
           "variants": []
@@ -6501,7 +6501,7 @@
             ]
           },
           "conditions": "",
-          "amount": 123568,
+          "amount": 123570,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6518,7 +6518,7 @@
             ]
           },
           "conditions": "",
-          "amount": 61787,
+          "amount": 61790,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6535,7 +6535,7 @@
             ]
           },
           "conditions": "",
-          "amount": 134196,
+          "amount": 134200,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6552,7 +6552,7 @@
             ]
           },
           "conditions": "",
-          "amount": 67032,
+          "amount": 67030,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6569,7 +6569,7 @@
             ]
           },
           "conditions": "",
-          "amount": 139619,
+          "amount": 139620,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6586,7 +6586,7 @@
             ]
           },
           "conditions": "",
-          "amount": 70108,
+          "amount": 70110,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6603,7 +6603,7 @@
             ]
           },
           "conditions": "",
-          "amount": 92521,
+          "amount": 92520,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6620,7 +6620,7 @@
             ]
           },
           "conditions": "",
-          "amount": 97485,
+          "amount": 97490,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6637,7 +6637,7 @@
             ]
           },
           "conditions": "",
-          "amount": 104874,
+          "amount": 104870,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6656,7 +6656,7 @@
             ]
           },
           "conditions": "",
-          "amount": 6863,
+          "amount": 6860,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6673,7 +6673,7 @@
             ]
           },
           "conditions": "",
-          "amount": 7461,
+          "amount": 7460,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6690,7 +6690,7 @@
             ]
           },
           "conditions": "",
-          "amount": 7777,
+          "amount": 7780,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6707,7 +6707,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3475,
+          "amount": 3480,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6724,7 +6724,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3659,
+          "amount": 3660,
           "interval": "h",
           "note": "",
           "variants": [
@@ -6741,7 +6741,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3921,
+          "amount": 3920,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7642,7 +7642,7 @@
             ]
           },
           "conditions": "",
-          "amount": 10145.43,
+          "amount": 10150,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7658,7 +7658,7 @@
             ]
           },
           "conditions": "",
-          "amount": 2487.83,
+          "amount": 2490,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7690,7 +7690,7 @@
             ]
           },
           "conditions": "",
-          "amount": 11493.39,
+          "amount": 11490,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7707,7 +7707,7 @@
             ]
           },
           "conditions": "",
-          "amount": 2820.07,
+          "amount": 2820,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7741,7 +7741,7 @@
             ]
           },
           "conditions": "",
-          "amount": 22901.6,
+          "amount": 22900,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7758,7 +7758,7 @@
             ]
           },
           "conditions": "",
-          "amount": 5570.02,
+          "amount": 5570,
           "interval": "h",
           "note": "",
           "variants": [
@@ -7775,7 +7775,7 @@
             ]
           },
           "conditions": "",
-          "amount": 1513.94,
+          "amount": 1510,
           "interval": "h",
           "note": "",
           "variants": [
@@ -8285,7 +8285,7 @@
             ]
           },
           "conditions": "",
-          "amount": 1072.7,
+          "amount": 1070,
           "interval": "h",
           "note": "29.79%",
           "variants": [
@@ -8301,7 +8301,7 @@
             ]
           },
           "conditions": "",
-          "amount": 2528.3,
+          "amount": 2530,
           "interval": "h",
           "note": "70.21%",
           "variants": [
@@ -8349,7 +8349,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3058.2,
+          "amount": 3060,
           "interval": "h",
           "note": "84.92%",
           "variants": [
@@ -8397,7 +8397,7 @@
             ]
           },
           "conditions": "",
-          "amount": 3057.9,
+          "amount": 3060,
           "interval": "h",
           "note": "84.91%",
           "variants": [
@@ -9088,7 +9088,7 @@
     "figures": [
       {
         "figure_number": 1,
-        "url": "https://cdn.discordapp.com/attachments/1561499927417462966/1561501910660288604/Figure_1.png"
+        "url": "https://cdn.tmcc.dev/files/748185a69bb587e1bb72fe6474d6bbedb2e8726c8b63d3df07836ee600f473b7/Figure_1.avif"
       }
     ],
     "rates": {
@@ -9102,11 +9102,11 @@
             ]
           },
           "conditions": "",
-          "amount": 7702.8,
+          "amount": 7810,
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9118,7 +9118,7 @@
             ]
           },
           "conditions": "",
-          "amount": 10260.3,
+          "amount": 10630,
           "interval": "h",
           "note": "",
           "variants": [
@@ -9138,7 +9138,7 @@
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9166,11 +9166,11 @@
             ]
           },
           "conditions": "",
-          "amount": 6583.2,
+          "amount": 6710,
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9182,7 +9182,7 @@
             ]
           },
           "conditions": "",
-          "amount": 8572,
+          "amount": 8780,
           "interval": "h",
           "note": "",
           "variants": [
@@ -9198,11 +9198,11 @@
             ]
           },
           "conditions": "",
-          "amount": 6703.5,
+          "amount": 6700,
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9214,7 +9214,7 @@
             ]
           },
           "conditions": "",
-          "amount": 8539.3,
+          "amount": 8760,
           "interval": "h",
           "note": "",
           "variants": [
@@ -9230,11 +9230,11 @@
             ]
           },
           "conditions": "",
-          "amount": 6524.5,
+          "amount": 6700,
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9246,7 +9246,7 @@
             ]
           },
           "conditions": "",
-          "amount": 8618.1,
+          "amount": 8770,
           "interval": "h",
           "note": "",
           "variants": [
@@ -9262,11 +9262,11 @@
             ]
           },
           "conditions": "",
-          "amount": 6573,
+          "amount": 6710,
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9278,7 +9278,7 @@
             ]
           },
           "conditions": "",
-          "amount": 8561.8,
+          "amount": 8770,
           "interval": "h",
           "note": "",
           "variants": [
@@ -9294,11 +9294,11 @@
             ]
           },
           "conditions": "",
-          "amount": 6609.4,
+          "amount": 6700,
           "interval": "h",
           "note": "",
           "variants": [
-            "Singleplayer variant"
+            "Single player variant"
           ]
         },
         {
@@ -9310,7 +9310,39 @@
             ]
           },
           "conditions": "",
-          "amount": 8557.3,
+          "amount": 8770,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "SED variant"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Total Rates"
+            ]
+          },
+          "conditions": "",
+          "amount": 118040,
+          "interval": "h",
+          "note": "",
+          "variants": [
+            "Single player variant"
+          ]
+        },
+        {
+          "version": "",
+          "items": {
+            "type": "concurrent",
+            "names": [
+              "Total Rates"
+            ]
+          },
+          "conditions": "",
+          "amount": 160460,
           "interval": "h",
           "note": "",
           "variants": [
