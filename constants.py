@@ -81,7 +81,7 @@ SUBMISSION_PROMPT = """
 - ⌚ Please be patient, as the archival team has a lot of posts to process. We will review this post as soon as possible."""
 HOW_TO_PIN = "https://cdn.discordapp.com/attachments/1331670749471047700/1428615699378733108/how_to_pin.png"
 HELP_FORUM_PROMPT = """
-- ✅ The submitter of this question can mark posts as solved by using `/tag_selector` and selecting `✅ Solved`.
+- ✅ The submitter of this question can mark posts as solved by using </tag_selector:1498685636591353940> and selecting `✅ Solved`.
 - 📖 Refer to the [guide](https://discord.com/channels/1161803566265143306/1378040485133680772) to get faster and better answers to your questions. Add any relevant information to your post.
 - ⌚ Please be patient and polite. Remember that all helpers are volunteers."""
 MENTION_RE = re.compile(r"<@!?(\d+)>")
