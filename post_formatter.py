@@ -234,7 +234,7 @@ def _contributors(entries):
         key = user_id or (name, channel_url)
         _, channels, contributions = contributors.setdefault(key, (label, [], []))
         if user_id and channel_url:
-            channel = f"({_link('Channel', channel_url)})"
+            channel = rf"\[{_link('Channel', channel_url)}\]"
             if channel not in channels:
                 channels.append(channel)
         contribution = entry.get("contribution", "").strip().rstrip(".")
@@ -497,7 +497,7 @@ def _file_link(node, fallback, *, include_view=False):
         note = label[1]
     link = _link(note or fallback, _file_url(node["url"]))
     if include_view and (viewer_url := _schematic_viewer_url(node)):
-        link += f" ({_link('View', viewer_url)})"
+        link += rf" \[{_link('View', viewer_url)}\]"
     return link
 
 
