@@ -24,6 +24,7 @@ from discord_sync_queue import JOB_SECONDS, POLL_SECONDS, SyncClaimLost
 
 
 logger = logging.getLogger(__name__)
+FORUM_TAG_LIMIT = 5
 NO_MENTIONS = discord.AllowedMentions.none()
 DISCORD_ATTACHMENT_THREAD = re.compile(
     r"https?://(?:cdn\.discordapp\.com|media\.discordapp\.net)/attachments/([0-9]+)/", re.IGNORECASE,
@@ -308,21 +309,16 @@ class DiscordSyncWorker:
 
         legacy_reply_texts = (identity.get("source_messages") or ())[1:]
         primary_forum = next(iter(destinations), None)
-        crosspost_titles = {}
-        if len(destinations) > 1:
-            for alias in await self.parser.db("crossposts", post_id):
-                title = alias.get("title")
-                if isinstance(title, str) and title.strip() and len(title) <= 100:
-                    crosspost_titles[alias["channel_id"], alias["_id"]] = title
+        crosspost_titles = await self.crosspost_titles(post_id, design, copies) if len(destinations) > 1 else {}
         for forum_id, (forum, tags) in destinations.items():
             copy = copies.setdefault(forum_id, {})
             title = design["title"]
+            if forum_id != primary_forum:
+                title = crosspost_titles.get(forum_id, title)
             if thread_id := copy.get("thread_id"):
                 thread = await self.mapped_thread(thread_id, forum_id)
                 if thread is None:
                     raise NeedsReview(f"Mapped Discord thread {thread_id} is missing. Verify the mapping before recreating it.")
-                if forum_id != primary_forum:
-                    title = crosspost_titles.get((forum_id, thread_id), title)
             else:
                 thread = await self.create_thread(job, forum, title, tags, copy, http)
             legacy_replies = legacy_reply_texts if str(thread.id) == identity.get("thread_id") else ()
@@ -428,6 +424,20 @@ class DiscordSyncWorker:
                 raise NeedsReview(f"Discord thread {thread_id} belongs to a different forum.")
         return thread
 
+    async def crosspost_titles(self, post_id, design, copies):
+        titles = design.get("crosspost_titles")
+        if titles is None:
+            return {
+                alias["channel_id"]: title for alias in await self.parser.db("crossposts", post_id)
+                if alias["_id"] == copies.get(alias["channel_id"], {}).get("thread_id")
+                and isinstance(title := alias.get("title"), str) and title.strip() and len(title) <= 100
+            }
+        if not isinstance(titles, dict) or any(
+            not isinstance(title, str) or not title.strip() or len(title) > 100 for title in titles.values()
+        ):
+            raise ArchiveError("Each crosspost title must be between 1 and 100 characters.")
+        return titles
+
     async def destinations(self, design, copies):
         title = design.get("title")
         if not isinstance(title, str) or not title.strip() or len(title) > 100:
@@ -468,9 +478,7 @@ class DiscordSyncWorker:
             tag = forum.get_tag(int(value)) if value.isdigit() else None
             if tag is not None:
                 tags[tag.id] = tag
-        if len(tags) > 5:
-            raise ArchiveError(f"Provide up to five tags for forum {forum.id}.")
-        return list(tags.values())
+        return list(tags.values())[:FORUM_TAG_LIMIT]
 
     def render_design(self, design, top_url=None):
         if not isinstance(design.get("post_data"), dict) or not design["post_data"]:
